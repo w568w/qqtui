@@ -34,6 +34,7 @@ pub struct HitRegions {
     pub message_area: Rect,
     pub messages: Vec<(Rect, String)>,
     pub composer: Rect,
+    pub folder_search: Rect,
     pub emoji_columns: usize,
     pub emoji_cells: Vec<(Rect, usize)>,
 }
@@ -1176,14 +1177,27 @@ pub fn draw(frame: &mut Frame, app: &mut App, media: &mut Media) -> DrawWork {
             }
         }
     } else if app.modal.is_open() {
+        if matches!(app.modal, Modal::Folder { .. }) {
+            work.images.clear();
+            work.resources.clear();
+            work.avatars.clear();
+            work.quotes.clear();
+        }
         draw_modal(
             frame,
             app,
             media,
             &mut work,
-            details_sidebar.then_some(details_area),
+            if matches!(app.modal, Modal::Folder { .. }) {
+                Some(chat_area)
+            } else {
+                details_sidebar.then_some(details_area)
+            },
             &mut hits,
         );
+    }
+    if matches!(app.modal, Modal::Folder { .. }) {
+        work.readable = false;
     }
     app.hit_regions = hits;
     work
@@ -1941,8 +1955,18 @@ fn draw_modal(
             query,
             index,
             items,
+        }
+        | Modal::Folder {
+            query,
+            index,
+            items,
         } => (
-            "联系人 · Enter 打开会话".into(),
+            if matches!(app.modal, Modal::Folder { .. }) {
+                "群助手 · j/k 选择 · / 搜索 · Enter 打开 · Tab 切换面板"
+            } else {
+                "联系人 · Enter 打开会话"
+            }
+            .into(),
             query.clone(),
             items
                 .iter()
@@ -2019,7 +2043,10 @@ fn draw_modal(
             *index,
         ),
     };
-    let block = panel(format!(" {title} "), true);
+    let block = panel(
+        format!(" {title} "),
+        !matches!(app.modal, Modal::Folder { .. }) || app.focus == Focus::Messages,
+    );
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
     let input_height = if matches!(app.modal, Modal::Objects { .. }) {
@@ -2033,7 +2060,10 @@ fn draw_modal(
         Paragraph::new(format!("> {}", safe_text(&query))).style(Style::default().fg(CYAN)),
         input,
     );
-    if app.modal.accepts_text() {
+    if matches!(app.modal, Modal::Folder { .. }) {
+        hits.folder_search = input;
+    }
+    if app.modal.accepts_text(app.mode) {
         input_cursor(frame, input, &query);
     }
     let selection_style = if conversation_styles.is_empty() {
@@ -2056,6 +2086,20 @@ fn draw_modal(
         list,
         &mut state,
     );
+    if let Modal::Folder { query, items, .. } = &app.modal {
+        for (row, conversation) in items
+            .iter()
+            .filter(|c| c.name.to_lowercase().contains(&query.to_lowercase()))
+            .skip(state.offset())
+            .take(list.height as usize)
+            .enumerate()
+        {
+            hits.conversations.push((
+                Rect::new(list.x, list.y + row as u16, list.width, 1),
+                conversation.peer.clone(),
+            ));
+        }
+    }
 }
 
 #[cfg(test)]

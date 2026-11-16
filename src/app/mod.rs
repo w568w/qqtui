@@ -621,6 +621,11 @@ pub enum Modal {
         members: Vec<Member>,
         mention: bool,
     },
+    Folder {
+        query: String,
+        index: usize,
+        items: Vec<Conversation>,
+    },
     Contacts {
         query: String,
         index: usize,
@@ -634,7 +639,7 @@ pub enum Modal {
     Profile(Profile),
 }
 impl Modal {
-    pub fn accepts_text(&self) -> bool {
+    pub fn accepts_text(&self, mode: Mode) -> bool {
         matches!(
             self,
             Self::EmojiPicker { .. }
@@ -643,7 +648,7 @@ impl Modal {
                 | Self::AttachmentPath { .. }
                 | Self::Members { .. }
                 | Self::Contacts { .. }
-        )
+        ) || matches!(self, Self::Folder { .. }) && mode == Mode::Insert
     }
     pub fn is_open(&self) -> bool {
         !matches!(self, Self::None)
@@ -1131,7 +1136,7 @@ impl App {
         self.epoch = s.epoch;
         self.unread_total = s.unread_total.and_then(|n| n.parse().ok());
         self.conversations = s.conversations;
-        if let Modal::Contacts { items, .. } = &mut self.modal {
+        if let Modal::Contacts { items, .. } | Modal::Folder { items, .. } = &mut self.modal {
             for item in items {
                 if let Some(current) = find_conversation(&self.conversations, &item.peer) {
                     *item = current.clone();
@@ -1237,7 +1242,7 @@ mod tests {
         let mut folder = conversation("folder");
         folder.peer.chat_type = 7;
         app.selected_peer = Some(folder.peer.clone());
-        app.modal = Modal::Contacts {
+        app.modal = Modal::Folder {
             query: "group".into(),
             index: 1,
             items: vec![other.clone(), child.clone()],
@@ -1250,7 +1255,7 @@ mod tests {
             conversations: vec![folder],
             ..Default::default()
         });
-        let Modal::Contacts {
+        let Modal::Folder {
             query,
             index,
             items,
@@ -1264,6 +1269,33 @@ mod tests {
         assert_eq!(items[1].attention, Attention::Normal);
     }
 
+    #[test]
+    fn group_folder_separates_list_navigation_from_search() {
+        let mut app = App::new(Config::default());
+        app.focus = Focus::Messages;
+        app.modal = Modal::Folder {
+            query: String::new(),
+            index: 0,
+            items: vec![conversation("first"), conversation("second")],
+        };
+        app.key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        assert!(matches!(&app.modal, Modal::Folder { query, index: 1, .. } if query.is_empty()));
+        assert!(!app.modal.accepts_text(app.mode));
+        app.key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        app.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+        app.key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+        assert!(app.modal.accepts_text(app.mode));
+        assert!(matches!(&app.modal, Modal::Folder { query, index: 0, .. } if query == "se"));
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(matches!(app.modal, Modal::Folder { .. }));
+        assert!(!app.modal.accepts_text(app.mode));
+        app.key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert!(app.focus == Focus::Conversations);
+        app.key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert!(app.focus == Focus::Messages);
+        let actions = app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(actions.as_slice(), [Action::Select(peer)] if peer.uid == "second"));
+    }
     #[test]
     fn mouse_opens_group_folder_and_folder_rows_show_unread_counts() {
         use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -1293,7 +1325,8 @@ mod tests {
             }))
             .is_empty()
         );
-        assert!(matches!(app.modal, Modal::Contacts { .. }));
+        assert!(matches!(app.modal, Modal::Folder { .. }));
+        app.conversations.push(conversation("other"));
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 40)).unwrap();
         let mut media = media::Media::new(ratatui_image::picker::Picker::halfblocks());
@@ -1315,6 +1348,20 @@ mod tests {
                 .collect::<String>()
                 .contains("未读群12")
         );
+        let (rect, peer) = app
+            .hit_regions
+            .conversations
+            .iter()
+            .find(|(_, p)| !p.is_folder())
+            .cloned()
+            .unwrap();
+        let actions = app.terminal(TerminalEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        }));
+        assert!(matches!(actions.as_slice(), [Action::Select(selected)] if selected == &peer));
     }
     #[test]
     fn moderator_can_recall_others_but_members_and_private_chats_cannot() {

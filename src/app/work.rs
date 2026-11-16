@@ -746,7 +746,7 @@ pub(crate) fn apply_work(app: &mut App, controller: &mut Controller, store: &Sto
                             parent.children = children.clone();
                         }
                         if app.selected_peer.as_ref() == Some(&peer) {
-                            app.modal = Modal::Contacts {
+                            app.modal = Modal::Folder {
                                 query: String::new(),
                                 index: 0,
                                 items: children,

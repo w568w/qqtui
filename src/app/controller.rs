@@ -916,6 +916,10 @@ impl Controller {
                 }
             }
             Action::Select(peer) => {
+                if matches!(app.modal, Modal::Folder { .. }) {
+                    app.pending_dialog = None;
+                    app.modal = Modal::None;
+                }
                 let changed = app.selected_peer.as_ref() != Some(&peer);
                 if let Some(c) = app.chats.get_mut(&peer) {
                     c.last_used = Instant::now();
@@ -974,6 +978,13 @@ impl Controller {
             Action::Folder => {
                 if let (Some(b), Some(peer)) = (self.ready_backend(app), peer) {
                     let token = app.begin_dialog("读取会话分组…");
+                    app.mode = Mode::Normal;
+                    app.modal = Modal::Folder {
+                        query: String::new(),
+                        index: 0,
+                        items: vec![],
+                    };
+                    app.focus = Focus::Messages;
                     tokio::spawn(async move {
                         let result = b
                             .call::<Snapshot>(
@@ -1724,7 +1735,7 @@ pub async fn run(paths: Paths) -> Result<()> {
             controller.drain_updates(&mut app, &mut native_rx, &mut work_rx);
             app.bound_windows();
             if let Some(ime) = &input_method {
-                ime.update(ime_focused, app.modal.accepts_text()
+                ime.update(ime_focused, app.modal.accepts_text(app.mode)
                     || (!app.modal.is_open() && app.mode == Mode::Insert && app.draft_editable()));
             }
             if let Some(notifier) = notifier.as_ref()

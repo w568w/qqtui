@@ -32,6 +32,13 @@ impl App {
                         *index = 0;
                         return vec![];
                     }
+                    Modal::Folder { query, index, .. } => {
+                        if self.mode == Mode::Insert && self.focus == Focus::Messages {
+                            query.push_str(&clean.replace('\n', " "));
+                            *index = 0;
+                        }
+                        return vec![];
+                    }
                     Modal::Search { query, index, .. } => {
                         query.push_str(&clean.replace('\n', " "));
                         *index = 0;
@@ -121,7 +128,43 @@ impl App {
                     }
                     return vec![];
                 }
-                if self.modal.is_open() || self.staging || self.pending_account.is_some() {
+                if matches!(self.modal, Modal::Folder { .. })
+                    && m.kind == MouseEventKind::Down(MouseButton::Left)
+                    && self
+                        .hit_regions
+                        .folder_search
+                        .contains(Position::new(m.column, m.row))
+                {
+                    self.focus = Focus::Messages;
+                    self.mode = Mode::Insert;
+                    return vec![];
+                }
+                if let Modal::Folder {
+                    index,
+                    query,
+                    items,
+                } = &mut self.modal
+                {
+                    let len = items
+                        .iter()
+                        .filter(|c| c.name.to_lowercase().contains(&query.to_lowercase()))
+                        .count();
+                    match m.kind {
+                        MouseEventKind::ScrollUp => {
+                            *index = index.saturating_sub(1);
+                            return vec![];
+                        }
+                        MouseEventKind::ScrollDown => {
+                            *index = index.saturating_add(1).min(len.saturating_sub(1));
+                            return vec![];
+                        }
+                        _ => {}
+                    }
+                }
+                if (self.modal.is_open() && !matches!(self.modal, Modal::Folder { .. }))
+                    || self.staging
+                    || self.pending_account.is_some()
+                {
                     return vec![];
                 }
                 let point = Position::new(m.column, m.row);
@@ -207,16 +250,21 @@ impl App {
     pub(crate) fn activate_conversation(&mut self, peer: Peer) -> Vec<Action> {
         if let Some(c) = find_conversation(&self.conversations, &peer) {
             if !c.children.is_empty() {
-                self.modal = Modal::Contacts {
+                self.modal = Modal::Folder {
                     query: String::new(),
                     index: 0,
                     items: c.children.clone(),
                 };
+                self.pending_dialog = None;
+                self.mode = Mode::Normal;
+                self.focus = Focus::Messages;
             } else if peer.is_folder() {
                 return vec![Action::Select(peer), Action::Folder];
             } else {
                 self.focus = Focus::Messages;
-                if self.selected_peer.as_ref() != Some(&peer) {
+                if self.selected_peer.as_ref() != Some(&peer)
+                    || matches!(self.modal, Modal::Folder { .. })
+                {
                     return vec![Action::Select(peer)];
                 }
             }
@@ -236,7 +284,19 @@ impl App {
             self.notice = "正在提交，请稍候".into();
             return vec![];
         }
-        if self.modal.is_open() {
+        if matches!(self.modal, Modal::Folder { .. }) && key.code == KeyCode::Tab {
+            self.mode = Mode::Normal;
+            self.focus = if self.focus == Focus::Conversations {
+                Focus::Messages
+            } else {
+                Focus::Conversations
+            };
+            return vec![];
+        }
+        if self.modal.is_open()
+            && !(matches!(self.modal, Modal::Folder { .. })
+                && (self.focus == Focus::Conversations || key_name(key) == self.binding("switch")))
+        {
             return self.modal_key(key);
         }
         if self.mode == Mode::Normal
@@ -710,6 +770,26 @@ impl App {
         vec![]
     }
     pub(crate) fn modal_key(&mut self, key: KeyEvent) -> Vec<Action> {
+        if matches!(self.modal, Modal::Folder { .. }) {
+            if self.mode == Mode::Insert {
+                if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
+                    self.mode = Mode::Normal;
+                    return vec![];
+                }
+            } else {
+                match key.code {
+                    KeyCode::Char('/' | 'i') => {
+                        self.mode = Mode::Insert;
+                        return vec![];
+                    }
+                    KeyCode::Char('h') | KeyCode::Left => {
+                        self.focus = Focus::Conversations;
+                        return vec![];
+                    }
+                    _ => {}
+                }
+            }
+        }
         if key.code == KeyCode::Esc
             && let Modal::ReactionMembers { message, .. } = &self.modal
         {
@@ -759,6 +839,7 @@ impl App {
             return vec![];
         }
         let mut actions = vec![];
+        let folder = matches!(self.modal, Modal::Folder { .. });
         let modal = std::mem::replace(&mut self.modal, Modal::None);
         self.modal = match modal {
             Modal::EmojiPicker {
@@ -1411,17 +1492,32 @@ impl App {
                 mut query,
                 mut index,
                 items,
+            }
+            | Modal::Folder {
+                mut query,
+                mut index,
+                items,
             } => {
                 let filtered: Vec<_> = items
                     .iter()
                     .filter(|c| c.name.to_lowercase().contains(&query.to_lowercase()))
                     .collect();
-                if key_name(key) == self.binding("actions") {
+                if key_name(key) == self.binding("actions")
+                    && (!folder || self.mode == Mode::Normal)
+                {
                     if let Some(conversation) = filtered.get(index).cloned().cloned() {
-                        self.modal_return = Some(Box::new(Modal::Contacts {
-                            query,
-                            index,
-                            items,
+                        self.modal_return = Some(Box::new(if folder {
+                            Modal::Folder {
+                                query,
+                                index,
+                                items,
+                            }
+                        } else {
+                            Modal::Contacts {
+                                query,
+                                index,
+                                items,
+                            }
                         }));
                         Modal::ConversationActions {
                             conversation,
@@ -1441,7 +1537,17 @@ impl App {
                     }
                     Modal::None
                 } else {
-                    edit_picker(key, &mut query, &mut index, filtered.len());
+                    if folder && self.mode == Mode::Normal {
+                        match key.code {
+                            KeyCode::Home | KeyCode::Char('g') => index = 0,
+                            KeyCode::End | KeyCode::Char('G') => {
+                                index = filtered.len().saturating_sub(1)
+                            }
+                            _ => move_picker(key, &mut index, filtered.len()),
+                        }
+                    } else {
+                        edit_picker(key, &mut query, &mut index, filtered.len());
+                    }
                     Modal::Contacts {
                         query,
                         index,
@@ -1462,6 +1568,20 @@ impl App {
             }
             m => m,
         };
+        if folder
+            && matches!(self.modal, Modal::Contacts { .. })
+            && let Modal::Contacts {
+                query,
+                index,
+                items,
+            } = std::mem::replace(&mut self.modal, Modal::None)
+        {
+            self.modal = Modal::Folder {
+                query,
+                index,
+                items,
+            };
+        }
         if !self.modal.is_open() {
             self.pending_dialog = None;
         }
