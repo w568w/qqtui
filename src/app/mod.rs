@@ -5246,6 +5246,9 @@ mod release_regressions {
             })
             .unwrap();
         assert!(matches!(&app.modal, Modal::Forward { index: 1, .. }));
+        assert!(
+            matches!(app.key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)).as_slice(), [Action::Copy(text)] if text == "text")
+        );
         let actions = app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(matches!(&actions[..],[Action::Forward{path,..}] if path==&["1","3"]));
         app.modal = Modal::Forward {

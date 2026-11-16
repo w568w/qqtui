@@ -963,6 +963,11 @@ impl App {
                     Modal::None
                 } else {
                     match key.code {
+                        _ if key_name(key) == self.binding("copy") => {
+                            if let Some(message) = messages.get(index) {
+                                actions.push(Action::Copy(message.text.clone()));
+                            }
+                        }
                         KeyCode::Char('j') | KeyCode::Down => {
                             index = (index + 1).min(messages.len().saturating_sub(1));
                             self.forward_reveal = true;
