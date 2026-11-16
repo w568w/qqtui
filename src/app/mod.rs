@@ -5288,6 +5288,31 @@ mod release_regressions {
         }
     }
     #[test]
+    fn composer_previews_pending_images_without_animating_them() {
+        let mut app = App::new(Config::default());
+        let peer = message("1").peer;
+        app.selected_peer = Some(peer.clone());
+        let mut chat = Chat::default();
+        chat.draft.attachments.push(Attachment {
+            kind: "image".into(),
+            path: "pending.png".into(),
+            ..Default::default()
+        });
+        app.chats.insert(peer, chat);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        let mut media = media::Media::new(ratatui_image::picker::Picker::halfblocks());
+        let mut work = crate::ui::DrawWork::default();
+        terminal
+            .draw(|f| work = crate::ui::draw(f, &mut app, &mut media))
+            .unwrap();
+        assert!(
+            work.images
+                .iter()
+                .any(|key| key.path == "pending.png" && !key.animate && key.height > 0)
+        );
+    }
+    #[test]
     fn forwarding_requires_target_selection_and_confirmation() {
         let mut app = App::new(Config::default());
         app.modal = Modal::ForwardTo {

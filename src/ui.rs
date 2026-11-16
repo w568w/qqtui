@@ -539,7 +539,12 @@ pub fn draw(frame: &mut Frame, app: &mut App, media: &mut Media) -> DrawWork {
         let width = inner.width.saturating_sub(2).max(1) as usize;
         let text_rows = wrap(&chat.draft.text, width);
         let extras = usize::from(chat.draft.reply_to.is_some()) + chat.draft.attachments.len();
-        let composer_h = (text_rows.len() + extras + 2)
+        let preview_height = if chat.draft.attachments.iter().any(|a| a.is_image_like()) {
+            4
+        } else {
+            0
+        };
+        let composer_h = (text_rows.len() + extras + preview_height + 2)
             .max(3)
             .min((inner.height as usize / 2).max(3))
             .min(inner.height as usize) as u16;
@@ -961,6 +966,39 @@ pub fn draw(frame: &mut Frame, app: &mut App, media: &mut Media) -> DrawWork {
         );
         let composer_inner = composer_block.inner(composer_area);
         frame.render_widget(composer_block, composer_area);
+        let [previews, composer_inner] = Layout::vertical([
+            Constraint::Length(
+                (preview_height as u16).min(composer_inner.height.saturating_sub(1)),
+            ),
+            Constraint::Min(1),
+        ])
+        .areas(composer_inner);
+        for (index, attachment) in chat
+            .draft
+            .attachments
+            .iter()
+            .filter(|a| a.is_image_like())
+            .enumerate()
+        {
+            let offset = (index as u16).saturating_mul(14);
+            if offset >= previews.width {
+                break;
+            }
+            let rect = Rect::new(
+                previews.x + offset,
+                previews.y,
+                12.min(previews.width - offset),
+                previews.height,
+            );
+            let key = ImageKey {
+                path: attachment.path.clone(),
+                width: rect.width,
+                height: rect.height,
+                upscale: false,
+                animate: false,
+            };
+            image_preview(frame, media, &mut work, key, rect, "");
+        }
         let mut composer_lines = vec![];
         if let Some(id) = &chat.draft.reply_to {
             composer_lines.push(Line::styled(
@@ -1227,9 +1265,11 @@ fn image_preview(
         );
     } else if let Some(error) = media.failure(&key) {
         frame.render_widget(
-            Paragraph::new(format!(
-                "无法预览 · {open_binding} 用外部浏览器打开\n{error}"
-            ))
+            Paragraph::new(if open_binding.is_empty() {
+                format!("无法预览\n{error}")
+            } else {
+                format!("无法预览 · {open_binding} 用外部浏览器打开\n{error}")
+            })
             .wrap(Wrap { trim: false }),
             area,
         );
