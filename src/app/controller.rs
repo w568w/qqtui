@@ -915,6 +915,17 @@ impl Controller {
                     UnreadState::Uncaptured => app.notice = "QQ 原生服务未就绪".into(),
                 }
             }
+            Action::ForwardSend { message, target } => {
+                let Some(backend) = self.ready_backend(app) else {
+                    return;
+                };
+                app.notice = "正在转发…".into();
+                let epoch = app.epoch.clone();
+                tokio::spawn(async move {
+                    let result = backend.call::<Value>("messages.relay", json!({"account":account,"epoch":epoch,"peer":message.peer,"id":message.id,"target":target})).await.map(|_| ());
+                    let _ = tx.send(Work::Forwarded(result)).await;
+                });
+            }
             Action::Select(peer) => {
                 if matches!(app.modal, Modal::Folder { .. }) {
                     app.pending_dialog = None;
@@ -1293,7 +1304,12 @@ impl Controller {
                     app.notice = "QQ 原生服务未就绪".into();
                 }
             }
-            Action::Contacts => {
+            Action::Contacts | Action::ForwardTargets(_) => {
+                let forward = if let Action::ForwardTargets(message) = action {
+                    Some(message)
+                } else {
+                    None
+                };
                 if let Some(b) = self.ready_backend(app) {
                     let token = app.begin_dialog("读取联系人…");
                     tokio::spawn(async move {
@@ -1301,7 +1317,13 @@ impl Controller {
                             .call::<Value>("contacts.list", json!({"account":account}))
                             .await
                             .and_then(parse_contacts);
-                        let _ = tx.send(Work::Contacts { token, result }).await;
+                        let _ = tx
+                            .send(Work::Contacts {
+                                token,
+                                result,
+                                forward,
+                            })
+                            .await;
                     });
                 } else {
                     app.notice = "QQ 原生服务未就绪".into();

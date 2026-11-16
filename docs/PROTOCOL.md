@@ -31,6 +31,7 @@
 | messages.history | account、peer、before?／after?／around?、limit | messages、has_before、has_after、anchor_found；limit 为 1–100 |
 | messages.get | account、peer、ids | messages |
 | messages.forward | account、peer、path（1–8 层原生消息 ID） | 合并转发中的 messages，按原生顺序返回 |
+| messages.relay | account、epoch、peer、id、target | 原生转发提交结果；不自动重试 |
 | messages.send | account、epoch、peer、request_id、text、segments?、reply_to?、attachments | receipt |
 | messages.receipt | account、peer、request_id、native_id?、message_id? | 核对后的 receipt |
 | messages.read | account、epoch、peer | 原生调用结果 |

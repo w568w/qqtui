@@ -631,6 +631,16 @@ pub enum Modal {
         index: usize,
         items: Vec<Conversation>,
     },
+    ForwardTo {
+        items: Vec<Conversation>,
+        message: Message,
+        query: String,
+        index: usize,
+    },
+    ConfirmForward {
+        message: Message,
+        target: Conversation,
+    },
     ConfirmRecall(Message),
     Outbox {
         index: usize,
@@ -648,6 +658,7 @@ impl Modal {
                 | Self::AttachmentPath { .. }
                 | Self::Members { .. }
                 | Self::Contacts { .. }
+                | Self::ForwardTo { .. }
         ) || matches!(self, Self::Folder { .. }) && mode == Mode::Insert
     }
     pub fn is_open(&self) -> bool {
@@ -709,6 +720,11 @@ pub enum Action {
     Members(bool),
     Contacts,
     Search(String),
+    ForwardTargets(Message),
+    ForwardSend {
+        message: Message,
+        target: Peer,
+    },
     Recall(Message),
     RestoreDraft(Receipt, Draft),
     Resolve(Message, Attachment),
@@ -4061,6 +4077,7 @@ mod tests {
             &mut controller,
             &store,
             Work::Contacts {
+                forward: None,
                 token: old,
                 result: Err(anyhow!("stale failure")),
             },
@@ -4073,6 +4090,7 @@ mod tests {
             &mut controller,
             &store,
             Work::Contacts {
+                forward: None,
                 token,
                 result: Err(anyhow!("current failure")),
             },
@@ -5268,6 +5286,28 @@ mod release_regressions {
             text: "text".into(),
             ..Default::default()
         }
+    }
+    #[test]
+    fn forwarding_requires_target_selection_and_confirmation() {
+        let mut app = App::new(Config::default());
+        app.modal = Modal::ForwardTo {
+            message: message("42"),
+            query: String::new(),
+            index: 0,
+            items: vec![Conversation {
+                name: "target".into(),
+                peer: message("42").peer,
+                ..Default::default()
+            }],
+        };
+        assert!(
+            app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+                .is_empty()
+        );
+        assert!(matches!(app.modal, Modal::ConfirmForward { .. }));
+        assert!(
+            matches!(app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).as_slice(), [Action::ForwardSend { message, .. }] if message.id == "42")
+        );
     }
     #[test]
     fn forward_selection_survives_drawing_and_nested_return() {

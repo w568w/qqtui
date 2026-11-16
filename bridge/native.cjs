@@ -1278,6 +1278,7 @@ class NativeBridge {
       ([
         "messages.read",
         "messages.recall",
+        "messages.relay",
         "conversations.open",
         "reactions.set",
       ].includes(method) ||
@@ -1607,6 +1608,22 @@ class NativeBridge {
         cookie:
           result.isLastPage || !result.cookie ? null : String(result.cookie),
       };
+    }
+    if (method === "messages.relay") {
+      if (!isNativeId(p.id)) throw new Error("Message ID required");
+      const target = nativePeer(p.target);
+      if (typeof context.msg.forwardMsg !== "function") throw new Error("Native forwarding unavailable");
+      if (target.chatType === 2) {
+        const permission = await this.presentation.speech(target.peerUid);
+        context.check();
+        if (permission.state !== "allowed") throw new Error(permission.reason || "群发言权限尚未确认");
+      }
+      const source = checked(await context.msg.getMsgsByMsgId(peer, [p.id])).msgList || [];
+      context.check();
+      if (!source.some(raw => String(raw.msgId) === p.id && samePeer(raw, peer))) throw new Error("Message unavailable");
+      const result = checked(await context.msg.forwardMsg([p.id], peer, [target], new Map()));
+      context.check();
+      return result;
     }
     if (method === "messages.forward") {
       const raws = await this.forwardMessages(peer, p.path);

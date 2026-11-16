@@ -171,6 +171,7 @@ pub enum Work {
         result: Result<Vec<Member>>,
     },
     Contacts {
+        forward: Option<Message>,
         token: uuid::Uuid,
         result: Result<Vec<Conversation>>,
     },
@@ -190,6 +191,7 @@ pub enum Work {
         forward_path: Vec<String>,
     },
     Outbox(Result<Vec<(Receipt, Draft)>>),
+    Forwarded(Result<()>),
     Error(String),
     Refresh,
     Folder {
@@ -1214,14 +1216,27 @@ pub(crate) fn apply_work(app: &mut App, controller: &mut Controller, store: &Sto
                 }
             }
         }
-        Work::Contacts { token, result } => {
+        Work::Contacts {
+            token,
+            result,
+            forward,
+        } => {
             if app.complete_dialog(token) {
                 match result {
                     Ok(items) => {
-                        app.modal = Modal::Contacts {
-                            query: String::new(),
-                            index: 0,
-                            items,
+                        app.modal = if let Some(message) = forward {
+                            Modal::ForwardTo {
+                                message,
+                                query: String::new(),
+                                index: 0,
+                                items,
+                            }
+                        } else {
+                            Modal::Contacts {
+                                query: String::new(),
+                                index: 0,
+                                items,
+                            }
                         }
                     }
                     Err(e) => {
@@ -1367,6 +1382,10 @@ pub(crate) fn apply_work(app: &mut App, controller: &mut Controller, store: &Sto
                 controller.reconcile(app);
             }
             Err(e) => app.operation_error(&e),
+        },
+        Work::Forwarded(result) => match result {
+            Ok(()) => app.notice = "已提交转发".into(),
+            Err(error) => app.operation_error(error),
         },
         Work::Error(message) => app.operation_error(message),
         Work::StageFailed { epoch, message } => {

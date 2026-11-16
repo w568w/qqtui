@@ -1990,6 +1990,31 @@ fn draw_modal(
                 .collect(),
             *index,
         ),
+        Modal::ForwardTo {
+            query,
+            index,
+            items,
+            ..
+        } => (
+            "转发给 · Enter 选择 · Esc 取消".into(),
+            query.clone(),
+            items
+                .iter()
+                .filter(|c| {
+                    c.name.to_lowercase().contains(&query.to_lowercase())
+                        || c.peer.uid.contains(query)
+                })
+                .filter(|c| !c.peer.is_folder() && !c.peer.is_mailbox())
+                .map(|c| (c.name.clone(), true))
+                .collect(),
+            *index,
+        ),
+        Modal::ConfirmForward { message, target } => (
+            format!("转发给 {} · Enter 确认 · Esc 取消", target.name),
+            String::new(),
+            vec![(message.text.clone(), true)],
+            0,
+        ),
         Modal::ConfirmRecall(m) => (
             "撤回消息 · Enter 确认 · Esc 取消".into(),
             String::new(),

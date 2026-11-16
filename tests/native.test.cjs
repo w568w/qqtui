@@ -950,3 +950,16 @@ test('native unread anchors use the full peer and preserve sequence and message 
   b.msg.getFirstUnreadMsgSeq=async()=>({result:5,errMsg:'unavailable'});
   await assert.rejects(b.call('conversations.unread',{account:'123',peer:group},{}),/unavailable/);
 });
+test('native message relay validates context and forwards the original message', async t => {
+  const {b}=fixture(t); const calls=[];
+  b.msg.getMsgsByMsgId=async()=>({result:0,msgList:[{msgId:'42',chatType:1,peerUid:'u_self'}]});
+  b.msg.forwardMsg=async(...args)=>{calls.push(args);return{result:0};};
+  const params={account:'123',epoch:b.epoch,peer,id:'42',target:{chat_type:2,uid:'1234'}};
+  await b.call('messages.relay',params,{});
+  assert.deepEqual(calls[0],[['42'],nativePeer(peer),[nativePeer(params.target)],new Map()]);
+  await assert.rejects(b.call('messages.relay',{...params,epoch:'stale'},{}),/context changed/);
+  await assert.rejects(b.call('messages.relay',{...params,id:'bad'},{}),/Message ID/);
+  b.presentation.speech=async()=>({state:'forbidden',reason:'全员禁言'});
+  await assert.rejects(b.call('messages.relay',params,{}),/全员禁言/);
+  assert.equal(calls.length,1);
+});

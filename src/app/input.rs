@@ -27,7 +27,8 @@ impl App {
                     Modal::EmojiPicker { query, index, .. }
                     | Modal::Switcher { query, index }
                     | Modal::Members { query, index, .. }
-                    | Modal::Contacts { query, index, .. } => {
+                    | Modal::Contacts { query, index, .. }
+                    | Modal::ForwardTo { query, index, .. } => {
                         query.push_str(&clean.replace('\n', " "));
                         *index = 0;
                         return vec![];
@@ -1236,6 +1237,12 @@ impl App {
                                 actions.push(Action::EmojiCatalog(EmojiPurpose::Send));
                                 Modal::None
                             }
+                            10 => {
+                                if let Some(message) = message {
+                                    actions.push(Action::ForwardTargets(message));
+                                }
+                                Modal::None
+                            }
                             _ => Modal::None,
                         }
                     }
@@ -1555,6 +1562,49 @@ impl App {
                     }
                 }
             }
+            Modal::ForwardTo {
+                items: targets,
+                message,
+                mut query,
+                mut index,
+            } => {
+                let items: Vec<_> = targets
+                    .iter()
+                    .filter(|c| {
+                        c.name.to_lowercase().contains(&query.to_lowercase())
+                            || c.peer.uid.contains(&query)
+                    })
+                    .filter(|c| !c.peer.is_folder() && !c.peer.is_mailbox())
+                    .collect();
+                if key.code == KeyCode::Enter {
+                    items
+                        .get(index)
+                        .map(|target| Modal::ConfirmForward {
+                            message: message.clone(),
+                            target: (*target).clone(),
+                        })
+                        .unwrap_or(Modal::None)
+                } else {
+                    edit_picker(key, &mut query, &mut index, items.len());
+                    Modal::ForwardTo {
+                        items: targets,
+                        message,
+                        query,
+                        index,
+                    }
+                }
+            }
+            Modal::ConfirmForward { message, target } => {
+                if key.code == KeyCode::Enter {
+                    actions.push(Action::ForwardSend {
+                        message,
+                        target: target.peer,
+                    });
+                    Modal::None
+                } else {
+                    Modal::ConfirmForward { message, target }
+                }
+            }
             Modal::Outbox { mut index, items } => {
                 if key.code == KeyCode::Enter {
                     if let Some((receipt, draft)) = items.get(index) {
@@ -1754,5 +1804,6 @@ pub fn action_labels(app: &App) -> Vec<(String, bool)> {
             }),
         ),
         label("选择表情包", (!app.ready).then_some("QQ 尚未就绪")),
+        label("转发消息", chat_reason),
     ]
 }
