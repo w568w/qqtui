@@ -29,12 +29,15 @@ try:
     print("clean-user phase:", status["phase"], "errors:", status["errors"], flush=True)
     assert status["phase"] == "login", status
     qq_envs = []
+    managed_qq_pids = []
     for proc in pathlib.Path("/proc").iterdir():
         if not proc.name.isdigit():
             continue
         try:
             if (proc / "exe").resolve() != pathlib.Path("/opt/QQ/qq"):
                 continue
+            stat = (proc / "stat").read_text()
+            ppid = int(stat.rsplit(") ", 1)[1].split()[1])
             env = dict(
                 part.split(b"=", 1)
                 for part in (proc / "environ").read_bytes().split(b"\0")
@@ -42,9 +45,12 @@ try:
             )
             if b"QQTUI_SOCKET" in env:
                 qq_envs.append(env)
-        except OSError:
+                managed_qq_pids.append(int(proc.name))
+            elif ppid == host.pid:
+                managed_qq_pids.append(int(proc.name))
+        except (OSError, IndexError, ValueError):
             pass
-    assert qq_envs, "No managed QQ process"
+    assert managed_qq_pids, "No managed QQ process"
     for env in qq_envs:
         assert env[b"DBUS_SESSION_BUS_ADDRESS"].startswith(b"unix:")
         assert (

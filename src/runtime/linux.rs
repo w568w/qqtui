@@ -69,10 +69,69 @@ pub async fn setup(paths: &Paths, takeover: bool) -> Result<()> {
     );
     Ok(())
 }
+fn is_qq_subprocess(args: &[String]) -> bool {
+    args.iter()
+        .flat_map(|a| a.split_whitespace())
+        .any(|a| a.starts_with("--type="))
+}
+fn parent_pid(stat: &str) -> Option<u32> {
+    stat.rsplit_once(") ")?
+        .1
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+fn is_host_process(dir: &Path, uid: u32, current_exe: Option<&Path>) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if fs::metadata(dir).map(|m| m.uid()).ok() != Some(uid) {
+        return false;
+    }
+    let Ok(exe) = fs::read_link(dir.join("exe")) else {
+        return false;
+    };
+    let exe_str = exe.to_string_lossy();
+    let exe_path = Path::new(exe_str.strip_suffix(" (deleted)").unwrap_or(&exe_str));
+    let same_binary =
+        current_exe.is_some_and(|cur| exe_path == cur || exe_path.file_name() == cur.file_name());
+    if !same_binary {
+        return false;
+    }
+    fs::read(dir.join("cmdline"))
+        .ok()
+        .and_then(|bytes| {
+            bytes
+                .split(|b| *b == 0)
+                .rfind(|s| !s.is_empty())
+                .map(|last| last == b"host")
+        })
+        .unwrap_or(false)
+}
+fn has_host_ancestor(dir: &Path, uid: u32, current_exe: Option<&Path>) -> bool {
+    let mut current = dir.to_path_buf();
+    for _ in 0..8 {
+        let Some(ppid) = fs::read_to_string(current.join("stat"))
+            .ok()
+            .and_then(|s| parent_pid(&s))
+        else {
+            return false;
+        };
+        if ppid <= 1 {
+            return false;
+        }
+        let parent = PathBuf::from(format!("/proc/{ppid}"));
+        if is_host_process(&parent, uid, current_exe) {
+            return true;
+        }
+        current = parent;
+    }
+    false
+}
 fn other_qq(config: &Config) -> Result<Vec<(u32, Vec<String>)>> {
     use std::os::unix::fs::MetadataExt;
     let uid = fs::metadata("/proc/self")?.uid();
     let executable = config.qq_path.canonicalize()?;
+    let current_exe = std::env::current_exe().ok();
     let mut processes = vec![];
     for entry in fs::read_dir("/proc")? {
         let entry = entry?;
@@ -93,7 +152,7 @@ fn other_qq(config: &Config) -> Result<Vec<(u32, Vec<String>)>> {
             .filter(|s| !s.is_empty())
             .map(|s| String::from_utf8_lossy(s).into_owned())
             .collect();
-        if args.iter().any(|a| a.starts_with("--type=")) {
+        if is_qq_subprocess(&args) {
             continue;
         }
         let managed = fs::read(dir.join("environ"))
@@ -101,7 +160,8 @@ fn other_qq(config: &Config) -> Result<Vec<(u32, Vec<String>)>> {
                 v.split(|b| *b == 0)
                     .any(|s| s.starts_with(b"QQTUI_SOCKET="))
             })
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || has_host_ancestor(&dir, uid, current_exe.as_deref());
         if !managed {
             processes.push((pid, args));
         }
@@ -627,5 +687,24 @@ mod tests {
         assert!(bytes.starts_with(b"\x7fELF"));
         fs::write(loader, b"corrupt").unwrap();
         assert!(paths.materialize_bridge().is_err());
+    }
+    #[test]
+    fn qq_process_detection_handles_flattened_cmdline_and_stat_ppid() {
+        assert!(is_qq_subprocess(&[
+            "/opt/QQ/qq".into(),
+            "--type=zygote".into()
+        ]));
+        assert!(is_qq_subprocess(&[
+            "/opt/QQ/qq --type=zygote --no-zygote-sandbox".into()
+        ]));
+        assert!(!is_qq_subprocess(&[
+            "/opt/QQ/qq --ozone-platform=x11".into()
+        ]));
+        assert_eq!(
+            parent_pid("59658 (qq) S 59633 59633 1488 0 -1"),
+            Some(59633)
+        );
+        assert_eq!(parent_pid("100 (QQ (main) ) S 42 42 1 0 -1"), Some(42));
+        assert_eq!(parent_pid("malformed"), None);
     }
 }
