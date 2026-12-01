@@ -690,23 +690,7 @@ class NativeBridge {
       onRecvMsg: (raws) => this.messages(raws),
       onMsgInfoListUpdate: (raws) => this.messages(raws),
       onAddSendMsg: (raw) => this.messages([raw]),
-      onMsgRecall: (chatType, uid, seq) => {
-        if (
-          [1, 2, 100].includes(chatType) &&
-          typeof uid === "string" &&
-          seq &&
-          String(seq) !== "0"
-        ) {
-          const contact = [...this.contacts.values()].find(
-            (c) =>
-              c.chatType === chatType &&
-              (c.peerUid === uid || c.peerUin === uid),
-          );
-          this.event("message.recalled", {
-            message_peer: { chat_type: chatType, uid: contact?.peerUid || uid },
-            message_seq: String(seq),
-          });
-        }
+      onMsgRecall: () => {
         this.event("messages.invalidated");
         invalidate();
       },

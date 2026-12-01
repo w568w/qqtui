@@ -136,10 +136,6 @@ pub enum Work {
         peer: Peer,
         result: Result<Profile>,
     },
-    Recalled {
-        peer: Peer,
-        messages: Vec<Message>,
-    },
     ConversationRead {
         result: Result<()>,
     },
@@ -653,15 +649,6 @@ pub(crate) fn apply_work(app: &mut App, controller: &mut Controller, store: &Sto
                 apply_work(app, controller, store, *work);
             }
         }
-        Work::Recalled { peer, messages } => {
-            let chat = app.chats.entry(peer).or_default();
-            let messages = messages
-                .into_iter()
-                .filter(|m| !chat.loaded || chat.messages.iter().any(|current| current.id == m.id))
-                .collect();
-            chat.merge(messages);
-            app.notice = "消息已撤回".into();
-        }
         Work::ConversationRead { result } => {
             app.sync_needed = true;
             app.notice = match result {
@@ -958,7 +945,8 @@ pub(crate) fn apply_work(app: &mut App, controller: &mut Controller, store: &Sto
                 Ok(mut messages) => {
                     if chat.loaded {
                         messages.retain(|m| {
-                            m.recalled && chat.messages.iter().any(|current| current.id == m.id)
+                            m.confirmed_recall()
+                                && chat.messages.iter().any(|current| current.id == m.id)
                         });
                     }
                     chat.merge(messages);

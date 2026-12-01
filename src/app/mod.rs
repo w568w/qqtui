@@ -212,14 +212,14 @@ impl Chat {
             for state in self.quotes.values_mut() {
                 if let QuoteState::Ready(old) = state
                     && old.id == m.id
-                    && (!old.recalled || m.recalled)
+                    && (!old.confirmed_recall() || m.confirmed_recall())
                 {
                     **old = m.clone();
                 }
             }
             if known
                 .get(&m.id)
-                .is_some_and(|old| old.recalled && !m.recalled)
+                .is_some_and(|old| old.confirmed_recall() && !m.confirmed_recall())
             {
                 continue;
             }
@@ -283,7 +283,7 @@ impl Chat {
             for state in self.quotes.values_mut() {
                 if let QuoteState::Ready(old) = state
                     && old.id == message.id
-                    && (!old.recalled || message.recalled)
+                    && (!old.confirmed_recall() || message.confirmed_recall())
                 {
                     **old = message.clone();
                 }
@@ -322,11 +322,9 @@ impl Chat {
     }
     pub fn replace_history(&mut self, mut messages: Vec<Message>) {
         for message in &mut messages {
-            if let Some(old) = self
-                .messages
-                .iter()
-                .find(|old| old.id == message.id && old.recalled)
-            {
+            if let Some(old) = self.messages.iter().find(|old| {
+                old.id == message.id && old.confirmed_recall() && !message.confirmed_recall()
+            }) {
                 *message = old.clone();
             }
         }
@@ -3698,6 +3696,24 @@ mod tests {
             "recovered"
         );
     }
+    #[test]
+    fn refreshed_history_restores_a_message_falsely_recalled_by_sequence() {
+        let message = Message {
+            id: "1".into(),
+            seq: "43".into(),
+            text: "sent".into(),
+            ..Default::default()
+        };
+        let mut false_recall = message.clone();
+        false_recall.seq = "42".into();
+        false_recall.retract();
+        let mut chat = Chat::default();
+        chat.merge(vec![false_recall]);
+        chat.replace_history(vec![message]);
+        assert_eq!(chat.messages[0].text, "sent");
+        assert_eq!(chat.messages[0].seq, "43");
+        assert!(!chat.messages[0].recalled);
+    }
     fn native_event(seq: u64, kind: &str, messages: Vec<Message>) -> BackendEvent {
         BackendEvent::Native(Box::new(BridgeEvent {
             account: "a".into(),
@@ -3706,8 +3722,6 @@ mod tests {
             kind: kind.into(),
             messages,
             receipt: None,
-            message_peer: None,
-            message_seq: String::new(),
             notification: None,
             transfer: None,
         }))

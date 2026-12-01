@@ -341,6 +341,11 @@ impl Message {
             self.id.parse().unwrap_or(0),
         )
     }
+    pub fn confirmed_recall(&self) -> bool {
+        // Old caches may contain sequence-based recalls without a native gray tip.
+        self.recalled && self.system_notice
+    }
+    #[cfg(test)]
     pub fn retract(&mut self) {
         self.touch();
         self.recalled = true;
@@ -503,9 +508,6 @@ pub struct BridgeEvent {
     #[serde(default)]
     pub messages: Vec<Message>,
     pub receipt: Option<Receipt>,
-    pub message_peer: Option<Peer>,
-    #[serde(default)]
-    pub message_seq: String,
     pub notification: Option<crate::notifications::Batch>,
     pub transfer: Option<Transfer>,
 }

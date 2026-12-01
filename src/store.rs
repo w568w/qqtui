@@ -64,7 +64,7 @@ impl Store {
             let tx = db.transaction()?;
             for m in messages {
                 tx.execute(
-                    "INSERT INTO messages VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(account,peer,id) DO UPDATE SET time=excluded.time,seq=excluded.seq,text=excluded.text,data=excluded.data WHERE COALESCE(json_extract(messages.data,'$.recalled'),0)=0 OR COALESCE(json_extract(excluded.data,'$.recalled'),0)=1",
+                    "INSERT INTO messages VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(account,peer,id) DO UPDATE SET time=excluded.time,seq=excluded.seq,text=excluded.text,data=excluded.data WHERE NOT (COALESCE(json_extract(messages.data,'$.recalled'),0) AND COALESCE(json_extract(messages.data,'$.system_notice'),0)) OR (json_extract(excluded.data,'$.recalled') AND json_extract(excluded.data,'$.system_notice'))",
                     params![
                         m.account,
                         m.peer.key(),
@@ -200,38 +200,6 @@ impl Store {
     pub async fn save_draft(&self, account: String, peer: Peer, draft: Draft) -> Result<()> {
         self.run(move |db| Self::write_draft(db, account, peer, draft))
             .await
-    }
-    pub async fn recall(&self, account: String, peer: Peer, seq: String) -> Result<Vec<Message>> {
-        self.run(move |db| {
-            let tx = db.transaction()?;
-            let messages = {
-                let mut s = tx
-                    .prepare("SELECT data FROM messages WHERE account=?1 AND peer=?2 AND json_extract(data,'$.seq')=?3 AND (COALESCE(json_extract(data,'$.system_notice'),0)=0 OR COALESCE(json_extract(data,'$.recalled'),0)=1) AND json_extract(data,'$.reaction_notice') IS NULL")?;
-                let rows = s.query_map(params![account, peer.key(), seq], |r| {
-                    r.get::<_, String>(0)
-                })?;
-                rows.map(|row| Ok(serde_json::from_str::<Message>(&row?)?))
-                    .collect::<Result<Vec<_>>>()?
-            };
-            let mut updated = vec![];
-            for mut message in messages {
-                message.retract();
-                tx.execute(
-                    "UPDATE messages SET text=?4,data=?5 WHERE account=?1 AND peer=?2 AND id=?3",
-                    params![
-                        account,
-                        peer.key(),
-                        message.id,
-                        message.text,
-                        serde_json::to_string(&message)?
-                    ],
-                )?;
-                updated.push(message);
-            }
-            tx.commit()?;
-            Ok(updated)
-        })
-        .await
     }
     pub async fn save_snapshot(&self, snapshot: Snapshot) -> Result<()> {
         self.run(move |db| {
@@ -374,9 +342,6 @@ mod tests {
                 .id,
             "2"
         );
-        let recalled = store.recall("a".into(), peer(), "42".into()).await.unwrap();
-        assert_eq!(recalled.len(), 1);
-        assert_eq!(recalled[0].id, "2");
         let messages = store.messages("a".into(), peer(), None).await.unwrap();
         assert!(
             messages
@@ -457,46 +422,48 @@ mod tests {
         assert_eq!(records[0].1.text, "important draft");
     }
     #[tokio::test]
-    async fn recall_is_scoped_exact_and_cannot_be_resurrected_by_stale_history() {
+    async fn native_history_repairs_a_false_recall_without_restoring_a_confirmed_recall() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(&temp.path().join("db")).await.unwrap();
-        let message = Message {
+        let original = Message {
             account: "a".into(),
             peer: peer(),
             id: "1".into(),
-            seq: "18446744073709551614".into(),
-            text: "retract me".into(),
+            seq: "42".into(),
+            text: "sent".into(),
             ..Default::default()
         };
-        let mut other = message.clone();
-        other.account = "b".into();
+        let mut false_recall = original.clone();
+        false_recall.retract();
+        let actual_recall = Message {
+            id: "2".into(),
+            system_notice: true,
+            ..false_recall.clone()
+        };
         store
-            .save_messages(vec![message.clone(), other])
+            .save_messages(vec![false_recall, actual_recall])
             .await
             .unwrap();
-        assert!(
-            store
-                .recall("a".into(), peer(), "18446744073709551613".into())
-                .await
-                .unwrap()
-                .is_empty()
-        );
-        let recalled = store
-            .recall("a".into(), peer(), message.seq.clone())
+        store
+            .save_messages(vec![
+                Message {
+                    seq: "43".into(),
+                    ..original.clone()
+                },
+                Message {
+                    id: "2".into(),
+                    ..original
+                },
+            ])
             .await
             .unwrap();
-        assert_eq!(recalled.len(), 1);
-        assert!(recalled[0].recalled);
-        store.save_messages(vec![message]).await.unwrap();
-        assert!(store.messages("a".into(), peer(), None).await.unwrap()[0].recalled);
-        assert!(!store.messages("b".into(), peer(), None).await.unwrap()[0].recalled);
+        let messages = store.messages("a".into(), peer(), None).await.unwrap();
         assert!(
-            store
-                .messages("a".into(), peer(), Some("retract me".into()))
-                .await
-                .unwrap()
-                .is_empty()
+            messages
+                .iter()
+                .any(|m| m.id == "1" && m.seq == "43" && m.text == "sent" && !m.recalled)
         );
+        assert!(messages.iter().any(|m| m.id == "2" && m.confirmed_recall()));
     }
     #[tokio::test]
     async fn cached_window_restores_an_anchor_older_than_the_latest_five_hundred_messages() {

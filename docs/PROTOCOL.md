@@ -67,8 +67,7 @@ receipt 包含 request_id、account、peer、native_id、message_id、state 和�
 - recent.invalidated：重新读取原生会话快照。
 - transfer：transfer 包含 id、direction（upload／download）、name、done、total（十进制字节数）和 finished；最多每 250 毫秒更新一次，完成或失败后移除。
 - messages：携带新增或更新的 messages。
-- message.recalled：携带 message_peer 和原生 message_seq，清除对应消息正文、附件及引用。
-- messages.invalidated：重新读取当前会话消息。
+- messages.invalidated：重新读取当前会话消息。撤回回调触发重读，撤回状态以原生消息记录为准。
 - send.updated：携带 receipt。
 - notices.updated：只更新对应通知的文字、parts 和 notice_names，不覆盖消息或回应状态。
 - reactions.updated：只更新 messages 中对应消息的回应字段，保持正文。

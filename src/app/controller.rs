@@ -191,61 +191,6 @@ impl Controller {
                         app.sync_needed = true;
                         self.invalidate_history(app);
                     }
-                    "message.recalled" => {
-                        if let Some(peer) = event.message_peer {
-                            if matches!(&app.modal,Modal::Preview{message,..} if message.peer==peer && message.seq==event.message_seq)
-                            {
-                                app.modal = Modal::None;
-                            }
-                            let mut changed = vec![];
-                            if let Some(chat) = app.chats.get_mut(&peer) {
-                                chat.quotes
-                                    .retain(|_, q| !matches!(q, QuoteState::Loading(_)));
-                                for quote in chat.quotes.values_mut() {
-                                    if let QuoteState::Ready(message) = quote
-                                        && message.seq == event.message_seq
-                                    {
-                                        message.retract();
-                                    }
-                                }
-                                for message in &mut chat.messages {
-                                    if message.seq == event.message_seq
-                                        && (!message.is_notice() || message.recalled)
-                                    {
-                                        message.retract();
-                                        changed.push(message.clone());
-                                    }
-                                }
-                                if chat
-                                    .draft
-                                    .reply_to
-                                    .as_ref()
-                                    .is_some_and(|id| changed.iter().any(|m| &m.id == id))
-                                {
-                                    chat.draft.reply_to = None;
-                                    chat.changed();
-                                }
-                            }
-                            let store = self.store.clone();
-                            let tx = self.sender(app);
-                            let account = app.account.clone();
-                            let seq = event.message_seq;
-                            tokio::spawn(async move {
-                                if let Err(e) = store.save_messages(changed).await {
-                                    let _ = tx.send_local(Work::Error(e.to_string())).await;
-                                }
-                                match store.recall(account.clone(), peer.clone(), seq).await {
-                                    Ok(messages) => {
-                                        let _ = tx.send(Work::Recalled { peer, messages }).await;
-                                    }
-                                    Err(e) => {
-                                        let _ = tx.send_local(Work::Error(e.to_string())).await;
-                                    }
-                                }
-                            });
-                            app.dirty = true;
-                        }
-                    }
                     "notices.updated" => {
                         let mut changed = vec![];
                         for update in event.messages {
@@ -429,7 +374,7 @@ impl Controller {
                         source.reference_seq(),
                     )
                     .await?;
-                if cached.as_ref().is_some_and(|m| m.recalled) {
+                if cached.as_ref().is_some_and(Message::confirmed_recall) {
                     return Ok(cached);
                 }
                 let Some(backend) = backend else {
