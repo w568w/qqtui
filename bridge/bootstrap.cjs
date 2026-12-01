@@ -1,5 +1,6 @@
 "use strict";
 const fs = require("node:fs");
+const path = require("node:path");
 const logger = new (require("node:console").Console)(process.stdout, process.stderr);
 const crypto = require("node:crypto");
 const { NativeBridge } = require("./native.cjs");
@@ -39,6 +40,9 @@ const bridge = new NativeBridge(process.env.QQTUI_SOCKET, {
   cacheDir: process.env.QQTUI_CACHE_DIR,
   profileDir: app.getPath("userData"),
   userData: accounts.root,
+  appDir: process.env.QQTUI_PACKAGE
+    ? path.dirname(process.env.QQTUI_PACKAGE)
+    : app.getAppPath(),
   expectedAccount: accounts.expected,
   qqVersion: app.getVersion(),
   desktop,

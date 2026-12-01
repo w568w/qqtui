@@ -31,10 +31,9 @@ function faceName(value, fallback = "") {
   if (name.startsWith("/")) name = name.slice(1);
   return name;
 }
-// QQ's resource layout is an adapter detail. Callers supply Electron's userData and app version.
 class QqResources {
   constructor(options = {}) {
-    this.emojiDir =
+    const emojiDir =
       options.emojiDir ||
       (options.userData
         ? path.join(
@@ -45,6 +44,10 @@ class QqResources {
             "default-emojis",
           )
         : "");
+    this.defaultEmojiDirs = [
+      emojiDir,
+      options.appDir && path.join(options.appDir, "resource", "default-emojis"),
+    ].filter(Boolean);
     this.emojiResources =
       options.emojiResources ||
       (options.userData
@@ -78,9 +81,7 @@ class QqResources {
       ...this.emojiResources.map((dir) =>
         path.join(dir, "..", "face_config.json"),
       ),
-      ...(this.emojiDir
-        ? [path.join(this.emojiDir, "default_config.json")]
-        : []),
+      ...this.defaultEmojiDirs.map((dir) => path.join(dir, "default_config.json")),
     ];
     for (const file of configs) {
       if (!fs.existsSync(file)) continue;
@@ -125,7 +126,7 @@ class QqResources {
         path.join(root, "apng", `s${id}.png`),
         path.join(root, "static", `s${id}.png`),
       ]),
-      ...(this.emojiDir ? [path.join(this.emojiDir, `${id}.png`)] : []),
+      ...this.defaultEmojiDirs.map((dir) => path.join(dir, `${id}.png`)),
     ];
     return files.find((file) => fs.existsSync(file)) || "";
   }

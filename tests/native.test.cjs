@@ -526,6 +526,21 @@ test('resource metadata errors are non-fatal and legacy asset caches remain read
   fs.writeFileSync(path.join(emojiDir,'default_config.json'),JSON.stringify({normalPanelResult:{SysEmojiGroupList:[{SysEmojiList:[{emojiId:'14',describe:'/微笑'}]}]}}));
   resources.reload();assert.equal(resources.errors.length,0);assert.equal(resources.faces.get('14').name,'微笑');
 });
+test('reaction images fall back to the installed QQ emoji catalog', t => {
+  const {dir} = fixture(t);
+  const emojiDir = path.join(dir, 'resource', 'default-emojis');
+  fs.mkdirSync(emojiDir, {recursive: true});
+  fs.writeFileSync(path.join(emojiDir, 'default_config.json'), JSON.stringify({
+    normalPanelResult: {SysEmojiGroupList: [{SysEmojiList: [{emojiId: 424, describe: '/续标识'}]}]},
+  }));
+  const icon = path.join(emojiDir, '424.png');
+  fs.writeFileSync(icon, '');
+  const resources = new QqResources({appDir: dir, userData: path.join(dir, 'profile'), qqVersion: 'test'});
+  const raw = {elements: [], emojiLikesList: [{emojiId: 424, emojiType: 1, likesCnt: 2}]};
+  assert.deepEqual(message(raw, '123', resources).reactions, [{
+    emoji_id: '424', emoji_type: '1', count: '2', clicked: false, label: '续标识', path: icon,
+  }]);
+});
 test('reaction-only native updates cannot turn an unconfirmed send into a failed receipt', t => {
   const {b}=fixture(t);b.clients.add({subscribed:true});b.event=()=>{};
   b.receipts.set('123:pending',{account:'123',peer:{chat_type:2,uid:'100'},native_id:'1',state:'submitted'});

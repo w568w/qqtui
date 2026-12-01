@@ -107,7 +107,7 @@ test('initialization failures retain local details without exposing them to QQ',
   const filename = path.join(directory, 'wrapper.node');
   fs.writeFileSync(filename, 'wrapper fixture');
   const hash = require('node:crypto').createHash('sha256').update(fs.readFileSync(filename)).digest('hex');
-  const app = Object.assign(new EventEmitter(), { getVersion: () => 'test', getPath: () => '/profile' });
+  const app = Object.assign(new EventEmitter(), { getVersion: () => 'test', getPath: () => '/profile', getAppPath: () => '/app' });
   const originals = [], localErrors = [];
   let bridge, callback, nativeCalls = 0, failure = 'config';
   const nativeInit = (...args) => {
