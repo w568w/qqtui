@@ -6,6 +6,9 @@
       },
       "3.2.35-54395": {
         "wrapper_sha256": "dc5209e20002735e31a20c9cded0a807d1db4779277dec66c9221ea28a870328"
+      },
+      "3.2.36-55123": {
+        "wrapper_sha256": "9587c669adbfc5e785bdc4c5eed063ff4c19833dad2558afac88410f84d3a973"
       }
     }
   }
