@@ -187,6 +187,10 @@ class QqResources {
       this.downloads.delete(key);
     }
   }
+  marketFaceUrl(id) {
+    if (!/^[a-fA-F0-9]{32}$/.test(id)) return "";
+    return `https://gxh.vip.qq.com/club/item/parcel/item/${id.slice(0, 2)}/${id}/raw300.gif`;
+  }
   marketFacePath(id) {
     if (!/^[a-fA-F0-9]{32}$/.test(id)) return "";
     return (
@@ -219,6 +223,32 @@ class QqResources {
           .update(String(entry.originImageUrl || ""))
           .digest("hex");
     return path.join(this.imageDir, key);
+  }
+  imageUrl(entry) {
+    if (!entry) return "";
+    const raw = String(entry.originImageUrl || "");
+    if (raw) {
+      try {
+        const candidate = /^https?:\/\//i.test(raw)
+          ? raw
+          : raw.startsWith("/")
+            ? "https://multimedia.nt.qq.com.cn" + raw
+            : "";
+        if (candidate) {
+          const parsed = trustedResourceUrl(candidate);
+          if (
+            parsed.hostname === "multimedia.nt.qq.com.cn" &&
+            !parsed.searchParams.get("rkey")
+          )
+            return "";
+          return parsed.href;
+        }
+      } catch (_) {}
+    }
+    const md5 = String(entry.md5HexStr || "");
+    return !raw && /^[a-fA-F0-9]{32}$/.test(md5)
+      ? `${QQ_IMAGE_ORIGIN}/gchatpic_new/0/0-0-${md5.toUpperCase()}/0`
+      : "";
   }
   imagePath(entry) {
     const target = this.imageTarget(entry);

@@ -978,3 +978,311 @@ test('native message relay validates context and forwards the original message',
   await assert.rejects(b.call('messages.relay',params,{}),/全员禁言/);
   assert.equal(calls.length,1);
 });
+
+test('identity metadata preserves UINs, mentions, faces, pokes and recall operators without altering parts', () => {
+  const raw = {
+    msgId: '100',
+    msgSeq: '42',
+    msgTime: '1700000001',
+    chatType: 2,
+    peerUid: '987654',
+    peerUin: '987654',
+    senderUid: 'u_sender',
+    senderUin: '456789',
+    sendNickName: '昵称',
+    sendMemberName: '群名片',
+    elements: [
+      { textElement: { content: '@全体成员 ', atType: 1, atUid: 'all', atNtUid: 'all' } },
+      { textElement: { content: '@Bob', atType: 2, atUid: '777', atNtUid: 'u_bob' } },
+      { textElement: { content: '@High', atType: 2, atUid: '-1294967296', atNtUid: 'u_high' } },
+      { textElement: { content: '@Me', atType: 4, atUid: '0', atNtUid: 'u_me' } },
+      { textElement: { content: '@Role', atType: 8, atUid: '999', atNtUid: 'u_role' } },
+      { textElement: { content: ' hello ' } },
+      { faceElement: { faceIndex: 99, faceText: '[认可]' } },
+      { faceElement: { faceIndex: 1, faceType: 5, pokeType: 1, faceText: '[戳一戳]' } },
+      { faceElement: { faceIndex: 358, faceType: 3, resultId: '6', faceText: '[骰子]' } },
+      { faceElement: { faceIndex: 359, faceType: 3, resultId: '2', faceText: '[猜拳]' } },
+      { grayTipElement: { subElementType: 17, jsonGrayTipElement: { busiId: '1061', jsonStr: JSON.stringify({ items: [{ type: 'qq', uid: 'u_sender', uin: '456789', txt: '甲' }, { txt: '拍了拍' }, { type: 'qq', uid: 'u_bob', uin: '777', txt: '乙' }] }) } } },
+    ],
+  };
+  const m = message(raw, '123');
+  assert.equal(m.sender_uin, '456789');
+  assert.equal(m.peer_uin, '987654');
+  assert.equal(m.sender_nick, '昵称');
+  assert.equal(m.sender_card, '群名片');
+  assert.deepEqual(m.parts, [
+    { type: 'text', text: '@全体成员 ' },
+    { type: 'text', text: '@Bob' },
+    { type: 'text', text: '@High' },
+    { type: 'text', text: '@Me' },
+    { type: 'text', text: '@Role' },
+    { type: 'text', text: ' hello ' },
+    { type: 'text', text: '[认可]' },
+    { type: 'text', text: '[戳一戳]' },
+    { type: 'text', text: '[骰子]' },
+    { type: 'text', text: '[猜拳]' },
+    { type: 'text', text: '甲拍了拍乙' },
+  ]);
+  assert.deepEqual(m.mentions, [
+    { part: 0, all: true, uid: '', uin: '' },
+    { part: 1, all: false, uid: 'u_bob', uin: '777' },
+    { part: 2, all: false, uid: 'u_high', uin: '3000000000' },
+    { part: 3, all: false, uid: 'u_me', uin: '123' },
+  ]);
+  assert.deepEqual(m.faces, [{ part: 6, id: '99' }]);
+  assert.deepEqual(m.poke, { actor_uid: 'u_sender', actor_uin: '456789', target_uid: 'u_bob', target_uin: '777' });
+
+  const recalled = message({
+    ...raw,
+    elements: [...raw.elements, { grayTipElement: { subElementType: 1, revokeElement: { operatorUid: 'u_admin' } } }],
+  }, '123');
+  assert.equal(recalled.recalled, true);
+  assert.equal(recalled.revoke_operator_uid, 'u_admin');
+  assert.deepEqual(recalled.mentions, []);
+  assert.deepEqual(recalled.faces, []);
+  assert.equal(recalled.poke, null);
+});
+
+test('group-wide @all segments validate group context and reject mixed member mentions', async t => {
+  const { b } = fixture(t);
+  const group = { chat_type: 2, uid: '1234' };
+  let sent = null;
+  b.msg.sendMsg = async (_id, _peer, elements) => {
+    sent = elements;
+    return { result: 0 };
+  };
+  await b.send({
+    account: '123',
+    epoch: b.epoch,
+    peer: group,
+    request_id: 'at-all-default',
+    segments: [{ text: '', all: true }, { text: ' 开会了' }],
+  }, nativePeer(group));
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[0].textElement, {
+    content: '@全体成员',
+    atType: 1,
+    atUid: 'all',
+    atNtUid: 'all',
+    atTinyId: '',
+  });
+  await b.send({
+    account: '123',
+    epoch: b.epoch,
+    peer: group,
+    request_id: 'at-all-omitted-text',
+    segments: [{ all: true }, { text: ' 通知' }],
+  }, nativePeer(group));
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[0].textElement, {
+    content: '@全体成员',
+    atType: 1,
+    atUid: 'all',
+    atNtUid: 'all',
+    atTinyId: '',
+  });
+  await assert.rejects(
+    b.send({ account: '123', epoch: b.epoch, peer: group, request_id: 'at-all-false-no-text', segments: [{ all: false }] }, nativePeer(group)),
+    /Invalid text segment/,
+  );
+  await assert.rejects(
+    b.send({ account: '123', epoch: b.epoch, peer, request_id: 'at-all-private', segments: [{ text: '@全体成员', all: true }] }, nativePeer(peer)),
+    /group conversation/,
+  );
+  await assert.rejects(
+    b.send({ account: '123', epoch: b.epoch, peer: group, request_id: 'at-all-mixed', segments: [{ text: '@x', all: true, uid: 'u_1', uin: '1' }] }, nativePeer(group)),
+    /Cannot combine/,
+  );
+});
+
+test('profiles.resolve maps UINs and UIDs across native fallback services and respects session context', async t => {
+  const { b } = fixture(t);
+  b.selfUid = 'u_self';
+  b.contacts.set('c1', { chatType: 1, peerUid: 'u_contact', peerUin: '888' });
+  b.contacts.set('g1', { chatType: 2, peerUid: '777', peerUin: '777' });
+  b.contacts.set('m1', { chatType: 103, peerUid: 'u_mail', peerUin: '10000' });
+  b.session.getUixConvertService = () => ({
+    getUid: async (uins) => ({ uidInfo: new Map(uins.filter((u) => u === '456').map((u) => [u, 'u_456'])) }),
+    getUin: async (uids) => ({ uinInfo: new Map(uids.filter((u) => u === 'u_456').map((u) => [u, '456'])) }),
+  });
+  b.session.getProfileService = () => ({
+    getUidByUin: async () => new Map([['789', 'u_masked*']]),
+    getCoreAndBaseInfo: async (_store, uids) => new Map(uids.filter((u) => u === 'u_core').map((u) => [u, { coreInfo: { uin: '999' } }])),
+  });
+  b.session.getGroupService = () => ({
+    getUidByUins: async () => ({ uids: new Map([['789', 'u_789']]) }),
+  });
+  assert(b.status().capabilities.includes('identity_metadata'));
+  assert(b.status().capabilities.includes('profiles_resolve'));
+  assert.equal(b.status().self_uid, 'u_self');
+  const resolved = await b.call('profiles.resolve', {
+    account: '123',
+    uins: ['123', '456', '789', '888', '777', '10000'],
+    uids: ['u_self', 'u_456', 'u_core', 'u_contact', '777', 'u_mail'],
+  }, {});
+  assert.deepEqual(resolved, {
+    uin_to_uid: { '123': 'u_self', '456': 'u_456', '789': 'u_789', '888': 'u_contact' },
+    uid_to_uin: { u_self: '123', u_456: '456', u_core: '999', u_contact: '888' },
+  });
+  let getterCalls = 0;
+  b.session.getUixConvertService = () => { getterCalls += 1; throw new Error('uix unavailable'); };
+  b.session.getProfileService = () => {
+    getterCalls += 1;
+    return {
+      getUidByUin: async (_scope, uins) => new Map(uins.filter((u) => u === '456').map((u) => [u, 'u_456'])),
+      getCoreAndBaseInfo: async (_store, uids) => new Map(uids.filter((u) => u === 'u_core').map((u) => [u, { coreInfo: { uin: '999' } }])),
+    };
+  };
+  b.session.getGroupService = () => { getterCalls += 1; throw new Error('group unavailable'); };
+  assert.deepEqual(
+    await b.call('profiles.resolve', { account: '123', uins: ['123'], uids: ['u_self'] }, {}),
+    { uin_to_uid: { '123': 'u_self' }, uid_to_uin: { u_self: '123' } },
+  );
+  assert.equal(getterCalls, 0);
+  assert.deepEqual(
+    await b.call('profiles.resolve', { account: '123', uins: ['123', '456'], uids: ['u_core'] }, {}),
+    { uin_to_uid: { '123': 'u_self', '456': 'u_456' }, uid_to_uin: { u_core: '999' } },
+  );
+  await assert.rejects(b.call('profiles.resolve', { account: '123' }, {}), /1\.\.100/);
+  await assert.rejects(b.call('profiles.resolve', { account: '123', uins: ['01'] }, {}), /1\.\.100/);
+  b.session.getUixConvertService = () => ({
+    getUid: async () => { b.epoch = 'rotated'; return { uidInfo: new Map() }; },
+  });
+  await assert.rejects(b.call('profiles.resolve', { account: '123', uins: ['456'] }, {}), /changed/);
+});
+
+test('merged and batch message relay preserve order, validate source IDs, and reject read-only targets', async t => {
+  const { b } = fixture(t);
+  b.selfUid = 'u_self';
+  const mergedCalls = [];
+  const forwardCalls = [];
+  let lookupCalls = 0;
+  const fixtureMsgs = {
+    '10': { msgId: '10', chatType: 1, peerUid: 'u_self', sendNickName: 'BotNick' },
+    '11': { msgId: '11', chatType: 1, peerUid: 'u_self', sendNickName: 'BotNick' },
+    '12': { msgId: '12', chatType: 1, peerUid: 'u_self', senderUid: 'u_other', senderUin: '0' },
+    '13': { msgId: '13', chatType: 1, peerUid: 'u_self' },
+    '14': { msgId: '14', chatType: 1, peerUid: 'u_self', senderUid: 'u_self' },
+  };
+  b.msg.getMsgsByMsgId = async (_peer, ids) => {
+    lookupCalls += 1;
+    return {
+      result: 0,
+      msgList: ids.map((id) => fixtureMsgs[id]).filter(Boolean),
+    };
+  };
+  b.msg.forwardMsg = async (...args) => { forwardCalls.push(args); return { result: 0 }; };
+  b.msg.multiForwardMsgWithComment = async (...args) => { mergedCalls.push(args); return { result: 0 }; };
+  assert(b.status().capabilities.includes('multi_relay'));
+  const target = { chat_type: 2, uid: '1234' };
+  await b.call('messages.relay', {
+    account: '123',
+    epoch: b.epoch,
+    peer,
+    ids: ['11', '10'],
+    merge: false,
+    target,
+  }, {});
+  assert.deepEqual(forwardCalls[0], [['11', '10'], nativePeer(peer), [nativePeer(target)], new Map()]);
+  await b.call('messages.relay', {
+    account: '123',
+    epoch: b.epoch,
+    peer,
+    ids: ['10', '11', '12', '13', '14'],
+    merge: true,
+    names: ['AstrBot', '', '', '', ''],
+    target,
+  }, {});
+  assert.deepEqual(mergedCalls[0][0], [
+    { msgId: '10', senderShowName: 'AstrBot' },
+    { msgId: '11', senderShowName: 'BotNick' },
+    { msgId: '12', senderShowName: 'u_other' },
+    { msgId: '13', senderShowName: '未知用户' },
+    { msgId: '14', senderShowName: '123' },
+  ]);
+  assert.deepEqual(mergedCalls[0][1], nativePeer(peer));
+  assert.deepEqual(mergedCalls[0][2], nativePeer(target));
+  await assert.rejects(
+    b.call('messages.relay', { account: '123', epoch: b.epoch, peer, ids: ['10', '99'], merge: true, target }, {}),
+    /unavailable/,
+  );
+  const lookupsBefore = lookupCalls;
+  const mailbox = { chat_type: 103, uid: 'u_mail' };
+  await assert.rejects(
+    b.call('messages.relay', { account: '123', epoch: b.epoch, peer, ids: ['10', '11'], merge: false, target: mailbox }, {}),
+    /read-only/,
+  );
+  await assert.rejects(
+    b.call('messages.relay', { account: '123', epoch: b.epoch, peer, ids: ['10', '11'], merge: true, target: mailbox }, {}),
+    /read-only/,
+  );
+  assert.equal(lookupCalls, lookupsBefore);
+  assert.equal(forwardCalls.length, 1);
+  assert.equal(mergedCalls.length, 1);
+});
+
+test('members.list and contacts.list expose extended member and contact metadata', async t => {
+  const { b } = fixture(t);
+  b.session.getBuddyService = () => ({ getBuddyListV2: async () => ({ result: 0, data: [{ buddyUids: ['u_f1'] }] }) });
+  b.session.getProfileService = () => ({ getCoreAndBaseInfo: async () => new Map([['u_f1', { coreInfo: { uin: '555', nick: 'Alice', remark: '好友备注' } }]]) });
+  b.session.getGroupService = () => ({
+    getGroupList: (force) => {
+      assert.equal(force, false);
+      setImmediate(() => { for (const done of b.groupWaiters) done([{ groupCode: '777', groupName: '测试群', remarkName: '群备注', memberCount: 12, maxMember: 500 }]); b.groupWaiters.clear(); });
+      return { result: 0 };
+    },
+    getAllMemberList: async () => ({
+      result: {
+        infos: new Map([
+          ['u_m1', { uin: '666', nick: 'MemberNick', cardName: 'Card', role: 3, memberSpecialTitle: '头衔', joinTime: 100, lastSpeakTime: 200, shutUpTime: 0 }],
+          ['u_m2', { uin: '667', nick: 'OwnerNick', cardName: '', role: 4 }],
+          ['u_m3', { uin: '668', nick: 'RegularNick', cardName: '', role: 2 }],
+          ['u_m4', { uin: '669', nick: 'StrangerNick', cardName: '', role: 1 }],
+          ['u_m5', { uin: '670', nick: 'UnspecNick', cardName: '', role: 0 }],
+        ]),
+      },
+    }),
+  });
+  const contacts = await b.call('contacts.list', { account: '123' }, {});
+  assert.equal(contacts.items[0].uin, '555');
+  assert.equal(contacts.items[0].nick, 'Alice');
+  assert.equal(contacts.items[1].member_count, '12');
+  const members = await b.call('members.list', { account: '123', peer: { chat_type: 2, uid: '777' } }, {});
+  assert.equal(members.items[0].role, 'admin');
+  assert.equal(members.items[0].card, 'Card');
+  assert.equal(members.items[0].title, '头衔');
+  assert.equal(members.items[1].role, 'owner');
+  assert.equal(members.items[2].role, 'member');
+  assert.equal(members.items[3].role, 'unknown');
+  assert.equal(members.items[4].role, 'unknown');
+});
+
+test('onMsgRecall attaches msg_seq without overwriting integer event.seq', async t => {
+  const { b } = fixture(t);
+  let msgListener;
+  const frames = [];
+  b.clients.add({ subscribed: true, destroyed: false, writableLength: 0, write: (line) => frames.push(JSON.parse(line)) });
+  b.msg.addKernelMsgListener = (obj) => { msgListener = obj; };
+  b.recent = { addKernelRecentContactListener: () => {} };
+  b.session.getGroupService = () => ({ addKernelGroupListener: () => {} });
+  b.session.getProfileService = () => ({ addKernelProfileListener: () => {} });
+  b.subscribe();
+  msgListener.onMsgRecall(2, '998877', '42328');
+  const invalidated = frames.find((f) => f.params.kind === 'messages.invalidated');
+  assert.equal(typeof invalidated.params.seq, 'number');
+  assert.equal(invalidated.params.msg_seq, '42328');
+  assert.deepEqual(invalidated.params.peer, { chat_type: 2, uid: '998877' });
+  const withUrl = message({
+    msgId: '9', chatType: 2, peerUid: '998877',
+    elements: [
+      { elementId: '1', picElement: { fileName: 'a.gif', originImageUrl: '/download?appid=1407&fileid=abc&rkey=signed123', md5HexStr: '0123456789abcdef0123456789abcdef' } },
+      { elementId: '2', picElement: { fileName: 'b.gif', originImageUrl: '/download?appid=1407&fileid=unsigned', md5HexStr: '0123456789abcdef0123456789abcdef' } },
+      { elementId: '3', picElement: { fileName: 'c.jpg', originImageUrl: 'https://127.0.0.1/evil', md5HexStr: 'fedcba9876543210fedcba9876543210' } },
+      { elementId: '4', marketFaceElement: { emojiId: '0123456789abcdef0123456789abcdef', faceName: '[开心]' } },
+    ],
+  }, '123');
+  assert.equal(withUrl.attachments[0].url, 'https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=abc&rkey=signed123');
+  assert.equal(withUrl.attachments[1].url, undefined);
+  assert.equal(withUrl.attachments[2].url, undefined);
+  assert.equal(withUrl.attachments[3].url, 'https://gxh.vip.qq.com/club/item/parcel/item/01/0123456789abcdef0123456789abcdef/raw300.gif');
+});
