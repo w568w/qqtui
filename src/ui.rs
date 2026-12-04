@@ -784,10 +784,16 @@ pub fn draw(frame: &mut Frame, app: &mut App, media: &mut Media) -> DrawWork {
                     .anchor
                     .as_ref()
                     .is_none_or(|anchor| chat.rows.iter().any(|(id, _, _)| id == anchor)));
+        let selecting_earlier = chat.selected.as_ref().is_some_and(|selected| {
+            chat.messages
+                .last()
+                .is_some_and(|last| last.id != *selected)
+        });
         if terminal_focused
             && chat.loaded
             && viewport_ready
             && !chat.has_later
+            && !selecting_earlier
             && chat.view_height > 0
             && start == max_start
         {

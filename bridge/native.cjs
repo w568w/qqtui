@@ -2209,7 +2209,9 @@ class NativeBridge {
       const result = checked(
         await msg.getMsgsByMsgId(peer, [String(p.reply_to)]),
       );
-      const raw = result.msgList?.[0];
+      const raw = (result.msgList || []).find(
+        (m) => String(m.msgId) === String(p.reply_to),
+      );
       if (!raw || !samePeer(raw, peer))
         throw new Error("Reply message unavailable");
       elements.push({

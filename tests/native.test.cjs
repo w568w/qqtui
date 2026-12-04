@@ -1314,3 +1314,21 @@ test('contacts list follows native recent snapshot order before inactive contact
   const {items}=await b.call('contacts.list',{account:'123'},{});
   assert.deepEqual(items.map(c=>c.id),['2:200','1:u_b','1:u_a','2:100']);
 });
+test('reply lookup matches the requested message ID instead of taking msgList[0]', async t => {
+  const {b}=fixture(t); const sent=[];
+  b.msg.getMsgsByMsgId=async()=>({result:0,msgList:[
+    {msgId:'10',msgSeq:'1',chatType:1,peerUid:'u_self',senderUin:'1',senderUid:'u1',msgTime:'1',clientSeq:'1'},
+    {msgId:'20',msgSeq:'2',chatType:1,peerUid:'u_self',senderUin:'2',senderUid:'u2',msgTime:'2',clientSeq:'2'},
+  ]});
+  b.msg.sendMsg=async(_id,_peer,elements)=>{sent.push(elements);return {result:0};};
+  await b.send({epoch:b.epoch,peer,request_id:'reply-match',text:'ok',reply_to:'20'},nativePeer(peer));
+  assert.equal(sent[0][0].replyElement.replayMsgId,'20');
+  assert.equal(sent[0][0].replyElement.replayMsgSeq,'2');
+  b.msg.getMsgsByMsgId=async()=>({result:0,msgList:[
+    {msgId:'10',msgSeq:'1',chatType:1,peerUid:'u_self',senderUin:'1',senderUid:'u1',msgTime:'1',clientSeq:'1'},
+  ]});
+  await assert.rejects(
+    b.send({epoch:b.epoch,peer,request_id:'reply-missing',text:'ok',reply_to:'20'},nativePeer(peer)),
+    /Reply message unavailable/,
+  );
+});

@@ -205,6 +205,7 @@ impl Chat {
     }
     pub fn merge(&mut self, messages: Vec<Message>) {
         let previous_last = self.messages.last().map(Message::order_key);
+        let previous_last_id = self.messages.last().map(|m| m.id.clone());
         let mut known: HashMap<String, Message> =
             self.messages.drain(..).map(|m| (m.id.clone(), m)).collect();
         for mut m in messages {
@@ -269,7 +270,9 @@ impl Chat {
             self.messages = self.messages.drain(from..from + 600).collect();
         }
         if self.selected.is_none()
-            || self.viewport.follow && previous_last != self.messages.last().map(Message::order_key)
+            || self.viewport.follow
+                && self.selected == previous_last_id
+                && previous_last != self.messages.last().map(Message::order_key)
         {
             self.selected = self.messages.last().map(|m| m.id.clone());
         }
@@ -321,6 +324,8 @@ impl Chat {
         }
     }
     pub fn replace_history(&mut self, mut messages: Vec<Message>) {
+        let follow_last = self.viewport.follow
+            && self.selected.as_deref() == self.messages.last().map(|m| m.id.as_str());
         for message in &mut messages {
             if let Some(old) = self.messages.iter().find(|old| {
                 old.id == message.id && old.confirmed_recall() && !message.confirmed_recall()
@@ -330,7 +335,9 @@ impl Chat {
         }
         self.messages.clear();
         self.merge(messages);
-        if self
+        if follow_last {
+            self.selected = self.messages.last().map(|m| m.id.clone());
+        } else if self
             .selected
             .as_ref()
             .is_some_and(|id| !self.messages.iter().any(|m| &m.id == id))
@@ -376,16 +383,15 @@ impl Chat {
         let Some((_, _, end)) = self.rows.last() else {
             return;
         };
-        let start = self
-            .view_start
-            .saturating_add_signed(delta)
-            .min(end.saturating_sub(self.view_height));
+        let max_start = end.saturating_sub(self.view_height);
+        let start = self.view_start.saturating_add_signed(delta).min(max_start);
         if let Some((id, row, _)) = self
             .rows
             .iter()
             .find(|(_, row, end)| *row <= start && start < *end)
         {
-            self.viewport.follow = false;
+            let at_bottom = delta > 0 && start == max_start && !self.has_later;
+            self.viewport.follow = at_bottom;
             self.viewport.anchor = Some(id.clone());
             self.viewport.line = start - row;
             self.view_start = start;
@@ -395,7 +401,11 @@ impl Chat {
                 })
             });
             if !selection_visible {
-                self.selected = Some(id.clone());
+                self.selected = if at_bottom {
+                    self.messages.last().map(|m| m.id.clone())
+                } else {
+                    Some(id.clone())
+                };
             }
         }
     }
@@ -1925,6 +1935,88 @@ mod tests {
             assert_eq!(chat.viewport.anchor.as_deref(), Some("5"));
             assert_eq!(chat.selected.as_deref(), Some("5"));
         }
+    }
+    #[test]
+    fn selecting_earlier_message_at_bottom_survives_draw_incoming_messages_and_history_reload() {
+        let mut app = App::new(Config::default());
+        app.account = "a".into();
+        app.ready = true;
+        app.terminal_focused = true;
+        app.focus = Focus::Messages;
+        app.selected_peer = Some(peer("self"));
+        let mut chat = Chat {
+            loaded: true,
+            draft_loaded: true,
+            ..Default::default()
+        };
+        chat.merge(
+            (1..=5)
+                .map(|i| msg(&i.to_string(), &i.to_string()))
+                .collect(),
+        );
+        app.chats.insert(peer("self"), chat);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        let mut media = media::Media::new(ratatui_image::picker::Picker::halfblocks());
+        let mut draw = |app: &mut App| {
+            terminal
+                .draw(|frame| {
+                    crate::ui::draw(frame, app, &mut media);
+                })
+                .unwrap();
+        };
+        draw(&mut app);
+        assert!(app.chat().unwrap().viewport.follow);
+        assert_eq!(app.chat().unwrap().selected.as_deref(), Some("5"));
+
+        app.key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        app.key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE));
+        draw(&mut app);
+        assert_eq!(app.chat().unwrap().selected.as_deref(), Some("3"));
+        assert!(!app.chat().unwrap().viewport.follow);
+
+        app.chat_mut().unwrap().receive(vec![msg("6", "6")]);
+        assert_eq!(app.chat().unwrap().selected.as_deref(), Some("3"));
+
+        app.chat_mut().unwrap().replace_history(
+            (1..=6)
+                .map(|i| msg(&i.to_string(), &i.to_string()))
+                .collect(),
+        );
+        assert_eq!(app.chat().unwrap().selected.as_deref(), Some("3"));
+
+        app.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        assert_eq!(app.chat().unwrap().draft.reply_to.as_deref(), Some("3"));
+
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.key(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT));
+        draw(&mut app);
+        assert!(app.chat().unwrap().viewport.follow);
+        assert_eq!(app.chat().unwrap().selected.as_deref(), Some("6"));
+
+        app.chat_mut().unwrap().receive(vec![msg("7", "7")]);
+        assert_eq!(app.chat().unwrap().selected.as_deref(), Some("7"));
+
+        draw(&mut app);
+        let target = app
+            .hit_regions
+            .messages
+            .iter()
+            .find(|(_, id)| id == "4")
+            .unwrap()
+            .0;
+        app.terminal(TerminalEvent::Mouse(crossterm::event::MouseEvent {
+            kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column: target.x + 1,
+            row: target.y,
+            modifiers: KeyModifiers::NONE,
+        }));
+        draw(&mut app);
+        assert_eq!(app.chat().unwrap().selected.as_deref(), Some("4"));
+        assert!(!app.chat().unwrap().viewport.follow);
+
+        app.chat_mut().unwrap().receive(vec![msg("8", "8")]);
+        assert_eq!(app.chat().unwrap().selected.as_deref(), Some("4"));
     }
     #[test]
     fn native_order_updates_keep_selected_identity() {

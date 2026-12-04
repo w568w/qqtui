@@ -201,6 +201,11 @@ impl App {
                             .map(|(_, id)| id.clone());
                         if let Some(chat) = self.chat_mut() {
                             chat.selected = selected;
+                            if chat.selected.as_ref().is_some_and(|id| {
+                                chat.messages.last().is_some_and(|last| &last.id != id)
+                            }) {
+                                chat.viewport.follow = false;
+                            }
                         }
                     }
                 } else if matches!(
