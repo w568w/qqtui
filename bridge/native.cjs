@@ -1592,6 +1592,31 @@ class NativeBridge {
           pinned: false,
         })),
       ];
+      const recent = this.recent?.getRecentContactListSnapShot
+        ? checked(await this.recent.getRecentContactListSnapShot(1000))
+        : null;
+      context.check();
+      const recentInfo = recent?.info || recent;
+      if (recentInfo) checked(recentInfo);
+      const recentById = new Map(
+        (recentInfo?.changedList || []).map((c) => [String(c.contactId), c]),
+      );
+      const recentOrder = Array.isArray(recentInfo?.sortedContactList)
+        ? recentInfo.sortedContactList
+            .map((id) => recentById.get(String(id)))
+            .filter(Boolean)
+        : recentInfo?.changedList || [];
+      const rank = new Map();
+      for (const contact of recentOrder) {
+        const key = `${contact.chatType}:${contact.peerUid}`;
+        if (!rank.has(key)) rank.set(key, rank.size);
+      }
+      const fallback = rank.size;
+      items.sort(
+        (a, b) =>
+          (rank.get(peerKey(a.peer)) ?? fallback) -
+          (rank.get(peerKey(b.peer)) ?? fallback),
+      );
       return { items };
     }
     if (method === "members.list") {

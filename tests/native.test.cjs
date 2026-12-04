@@ -1292,3 +1292,25 @@ test('onMsgRecall attaches msg_seq without overwriting integer event.seq', async
   assert.equal(withUrl.attachments[3].url, 'https://gchat.qpic.cn/gchatpic_new/0/0-0-0123456789ABCDEF0123456789ABCDEF/0');
   assert.equal(withUrl.attachments[4].url, 'https://gxh.vip.qq.com/club/item/parcel/item/01/0123456789abcdef0123456789abcdef/raw300.gif');
 });
+test('contacts list follows native recent snapshot order before inactive contacts', async t => {
+  const {b}=fixture(t);
+  b.session.getBuddyService=()=>({getBuddyListV2:async()=>({result:0,data:[{buddyUids:['u_a','u_b']}]})});
+  b.session.getProfileService=()=>({getCoreAndBaseInfo:async()=>new Map([
+    ['u_a',{coreInfo:{nick:'Alice'}}],
+    ['u_b',{coreInfo:{nick:'Bob'}}],
+  ])});
+  b.session.getGroupService=()=>({getGroupList:async()=>{
+    for (const done of b.groupWaiters) done([{groupCode:'100',groupName:'Group A'},{groupCode:'200',groupName:'Group B'}]);
+    b.groupWaiters.clear();
+    return {result:0};
+  }});
+  b.recent={getRecentContactListSnapShot:async()=>({info:{
+    sortedContactList:['c_g2','c_u2'],
+    changedList:[
+      {contactId:'c_u2',chatType:1,peerUid:'u_b'},
+      {contactId:'c_g2',chatType:2,peerUid:'200'},
+    ],
+  }})};
+  const {items}=await b.call('contacts.list',{account:'123'},{});
+  assert.deepEqual(items.map(c=>c.id),['2:200','1:u_b','1:u_a','2:100']);
+});
