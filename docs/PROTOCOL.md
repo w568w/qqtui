@@ -10,7 +10,7 @@
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
-| host.status | 无 | protocol_version、phase、account、epoch、seq、errors、capabilities；诊断包括 native_account_path 和 profile_dir |
+| host.status | 无 | protocol_version、phase、account、self_uid、epoch、seq、errors、capabilities；诊断包括 native_account_path 和 profile_dir |
 | host.login | account | attempted：仅对目标账号已有的快速登录凭据提交一次原生登录；pending 表示等待网络连接；需要验证时使用查看器 |
 | host.viewer | active：布尔值 | 获取／释放当前连接的 QQ 查看器租约；连接关闭时自动释放 |
 | accounts.list | 无 | items：QQ 记住的 account、name；不返回凭据 |
@@ -20,18 +20,19 @@
 | conversations.read | account、epoch、原生 id、peer | 标记该会话／整个群助手分组已读；返回后须重读原生快照 |
 | conversations.unread | account、群 peer | 最早未读消息的原生 id 或 null；仅查询，不标记已读 |
 | conversations.open | account、epoch、peer | 调用 QQ 原生添加最近会话 |
-| contacts.list | account | items：Conversation 数组 |
+| contacts.list | account | items：Conversation 数组；好友项附带 uin、nick、remark，群项附带 remark、member_count、max_member_count |
 | avatars.resolve | account、发送者原生 uid | 本机 path、资源 version |
 | conversations.permissions | account、peer | state、scope、reason、可空 until、can_moderate |
 | profiles.info | account、uid | uid、uin、nick、remark、signature |
-| members.list | account、群 peer | items：uid、uin、name 数组 |
+| profiles.resolve | account、uins?、uids? | uin_to_uid、uid_to_uin；单次请求总共 1–100 个标识 |
+| members.list | account、群 peer | items：uid、uin、name、nick、card、role（owner／admin／member／unknown）、title、join_time、last_sent_time、shut_up_timestamp 数组 |
 | files.list | account、群 peer、folder?、start? | items：id、model_id、name、folder、size、owner；next 为下一页索引或 null |
 | files.download | account、群 peer、id、model_id、name?、size? | path：QQ 原生下载的本地文件；复用 transfer 事件报告进度 |
 | groups.info | account、群 peer | code、name、remark、description、members、capacity、owner、role、speech |
 | messages.history | account、peer、before?／after?／around?、limit | messages、has_before、has_after、anchor_found；limit 为 1–100 |
 | messages.get | account、peer、ids | messages |
 | messages.forward | account、peer、path（1–8 层原生消息 ID） | 合并转发中的 messages，按原生顺序返回 |
-| messages.relay | account、epoch、peer、id、target | 原生转发提交结果；不自动重试 |
+| messages.relay | account、epoch、peer、id 或 ids、merge?、names?、target | 原生转发提交结果；merge=true 调用原生合并转发并允许 names 提供摘要显示名；不自动重试 |
 | messages.send | account、epoch、peer、request_id、text、segments?、reply_to?、attachments | receipt |
 | messages.receipt | account、peer、request_id、native_id?、message_id? | 核对后的 receipt |
 | messages.read | account、epoch、peer | 原生调用结果 |
@@ -47,7 +48,7 @@
 
 会话记录包含 peer、id、name、unread 字符串、pinned、attention、preview、last_id 和 children。顺序沿用原生 sortedContactList，置顶来自 topFlag，摘要来自 abstractContent。attention 为 normal、notify 或 important：普通未读遵循 QQ 会话项的 showUnReadCnt／unReadCntType 判定；重要提醒遵循 AbstractParser.getShowMsgBox，读取 listOfSpecificEventTypeInfosInMsgBox 中类型为 1000、1004、1006、1007、2000、2001 且 msgInfos 非空的事件，不使用 atType。群助手入口固定为 normal，内部群聊分别判定。旧缓存缺少该字段时按 normal 显示，连接后由快照刷新。
 
-消息记录包含 account、peer、id、seq、time、sender、sender_uid、is_self、text、attachments、reply_to、reply_seq、send_status、correlation，以及 recalled 状态。notice_names 保存按 UID／QQ 号查询得到的通知参与者名称；reaction_notice 的 msgseq 引用必须排除共享该序号的灰条通知。新增可选 parts 按原生顺序保存文字与附件引用；card_parts 为需要按卡片排版的文字 parts 的零基索引；forward 保存合并转发卡片的 XML 或 JSON。原生历史中的撤回灰条也会转换为 recalled，正文显示原生撤回操作者和可用提示，清除附件与引用；不依赖此前收到实时撤回事件。附件包含 element_id、kind、name、path、size；草稿附件可带仅供本地显示的 display_name。
+消息记录包含 account、peer、peer_uin、id、seq、time、sender、sender_uid、sender_uin、sender_nick、sender_card、is_self、text、attachments、reply_to、reply_seq、send_status、correlation，以及 recalled 状态。notice_names 保存按 UID／QQ 号查询得到的通知参与者名称；reaction_notice 的 msgseq 引用必须排除共享该序号的灰条通知；poke 在拍一拍灰条（busiId=1061）中保留 actor_uid、actor_uin、target_uid、target_uin。新增可选 parts 按原生顺序保存文字与附件引用；card_parts 为需要按卡片排版的文字 parts 的零基索引；mentions（part、all、uid、uin）与 faces（part、id；排除戳一戳及骰子／猜拳等特殊互动元素）按零基索引标注对应 part 的群 @ 与基础表情元数据；forward 保存合并转发卡片的 XML 或 JSON。原生历史中的撤回灰条也会转换为 recalled，正文显示原生撤回操作者和可用提示，revoke_operator_uid 保留原生撤回者 UID，清除附件、引用及旁路元数据；不依赖此前收到实时撤回事件。附件包含 element_id、kind、name、path、size，以及图片和商城表情的可选 url（仅输出通过校验的 QQ 资源链接，不可用时省略）；草稿附件可带仅供本地显示的 display_name。
 
 商城表情提供 image 附件，media.resolve 依据原生 emojiId 读取 QQ 公共资源并缓存在私有状态目录。
 
@@ -55,7 +56,7 @@ QQ 默认表情在原始本地资源存在时提供 kind 为 emoji 的附件，p
 
 合并转发通过 QQ 原生 getMultiMsg 读取。path 从当前会话中的根消息开始，逐层验证父记录包含目标子记录，最多八层。转发内容独立于会话时间线。
 
-发送附件额外携带本机 path；图片带 width、height 和 kind=image，收藏图片表情使用 kind=sticker，基础表情使用 kind=face 与 element_id（QQ 表情 ID）。文字 segments 的普通段为 {"text":"正文"}，群成员段带 text、uid、uin。引用使用同一会话内的原生消息 ID。
+发送附件额外携带本机 path；图片带 width、height 和 kind=image，收藏图片表情使用 kind=sticker，基础表情使用 kind=face 与 element_id（QQ 表情 ID）。文字 segments 的普通段为 {"text":"正文"}，群成员段带 text、uid、uin，群全体段带 all=true（可省略 text 默认填充 @全体成员）。引用使用同一会话内的原生消息 ID。
 
 receipt 包含 request_id、account、peer、native_id、message_id、state 和可选 error。state 为 submitting、submitted、confirmed、failed 或 unknown。
 
@@ -67,7 +68,7 @@ receipt 包含 request_id、account、peer、native_id、message_id、state 和�
 - recent.invalidated：重新读取原生会话快照。
 - transfer：transfer 包含 id、direction（upload／download）、name、done、total（十进制字节数）和 finished；最多每 250 毫秒更新一次，完成或失败后移除。
 - messages：携带新增或更新的 messages。
-- messages.invalidated：重新读取当前会话消息。撤回回调触发重读，撤回状态以原生消息记录为准。
+- messages.invalidated：重新读取当前会话消息。撤回回调触发重读（可选附带会话 peer 与被撤回消息序号 msg_seq，不覆盖外层事件递增 seq），撤回状态以原生消息记录为准。
 - send.updated：携带 receipt。
 - notices.updated：只更新对应通知的文字、parts 和 notice_names，不覆盖消息或回应状态。
 - reactions.updated：只更新 messages 中对应消息的回应字段，保持正文。
@@ -80,7 +81,7 @@ receipt 包含 request_id、account、peer、native_id、message_id、state 和�
 
 设备传输 8 的图片沿用 QQ 原生文件元素；不接受引用或撤回请求。群助手未读使用 unreadChatCnt，聊天未读使用 unreadCnt。主列表和群助手列表分别订阅原生视图 1、2，保留服务给定的排序和窗口位置。
 
-历史锚点 before、after、around 互斥，使用原生消息 ID 的十进制字符串。around 从同一消息的前后读取连续窗口；原消息不存在时返回最新页并设置 anchor_found=false。前后分页分别更新当前窗口的起点和终点标志；最新页和 around 同时初始化两个标志。宿主就绪时通过 history_navigation 能力声明该接口，通过 request_context 声明预期上下文校验，前端发现旧宿主时要求重新启动宿主。
+历史锚点 before、after、around 互斥，使用原生消息 ID 的十进制字符串。around 从同一消息的前后读取连续窗口；原消息不存在时返回最新页并设置 anchor_found=false。前后分页分别更新当前窗口的起点和终点标志；最新页和 around 同时初始化两个标志。宿主就绪时通过 history_navigation 能力声明该接口，通过 request_context 声明预期上下文校验，通过 identity_metadata 声明扩展身份与旁路元数据（含联系人／成员扩展字段与群 @全体成员），通过 profiles_resolve 声明批量 UIN／UID 互查，通过 multi_relay 声明原生合并转发；前端发现旧宿主时要求重新启动宿主。
 
 epoch 在宿主启动或原生账号上下文改变时更新；账号切走后再切回也产生新的值。发送准备跨越此变化时不会调用原生发送，旧列表查询被取消，旧监听器不会重新参与通知。已保存的同一 request_id 回执仍按原请求去重返回。
 

@@ -187,6 +187,10 @@ class QqResources {
       this.downloads.delete(key);
     }
   }
+  marketFaceUrl(id) {
+    if (!/^[a-fA-F0-9]{32}$/.test(id)) return "";
+    return `https://gxh.vip.qq.com/club/item/parcel/item/${id.slice(0, 2)}/${id}/raw300.gif`;
+  }
   marketFacePath(id) {
     if (!/^[a-fA-F0-9]{32}$/.test(id)) return "";
     return (
@@ -197,15 +201,15 @@ class QqResources {
     );
   }
   async marketFace(id) {
-    if (!/^[a-fA-F0-9]{32}$/.test(id))
-      throw new Error("Invalid market emoji ID");
+    const url = this.marketFaceUrl(id);
+    if (!url) throw new Error("Invalid market emoji ID");
     const existing = this.marketFacePath(id);
     if (existing) return existing;
     if (!this.marketFaceDir)
       throw new Error("Emoji cache directory is not configured");
     return this.download(
       "market:" + id,
-      `https://gxh.vip.qq.com/club/item/parcel/item/${id.slice(0, 2)}/${id}/raw300.gif`,
+      url,
       path.join(this.marketFaceDir, `${id}.gif`),
     );
   }
@@ -220,16 +224,45 @@ class QqResources {
           .digest("hex");
     return path.join(this.imageDir, key);
   }
+  legacyImageUrl(entry) {
+    const md5 = String(entry?.md5HexStr || "");
+    return /^[a-fA-F0-9]{32}$/.test(md5)
+      ? `${QQ_IMAGE_ORIGIN}/gchatpic_new/0/0-0-${md5.toUpperCase()}/0`
+      : "";
+  }
+  imageUrl(entry) {
+    if (!entry) return "";
+    const raw = String(entry.originImageUrl || "");
+    if (raw) {
+      const candidate = /^https?:\/\//i.test(raw)
+        ? raw
+        : raw.startsWith("/")
+          ? "https://multimedia.nt.qq.com.cn" + raw
+          : "";
+      if (!candidate) return "";
+      try {
+        const parsed = trustedResourceUrl(candidate);
+        // multimedia.nt.qq.com.cn rejects unsigned paths without rkey, so omit
+        // the URL instead of exposing a link that always fails.
+        if (
+          parsed.hostname === "multimedia.nt.qq.com.cn" &&
+          !parsed.searchParams.get("rkey")
+        )
+          return "";
+        return parsed.href;
+      } catch (_) {
+        return "";
+      }
+    }
+    return this.legacyImageUrl(entry);
+  }
   imagePath(entry) {
     const target = this.imageTarget(entry);
     return target && fs.existsSync(target) ? target : "";
   }
   async image(entry) {
     const target = this.imageTarget(entry);
-    const md5 = String(entry.md5HexStr || "");
-    const legacy = /^[a-fA-F0-9]{32}$/.test(md5)
-      ? `${QQ_IMAGE_ORIGIN}/gchatpic_new/0/0-0-${md5.toUpperCase()}/0`
-      : "";
+    const legacy = this.legacyImageUrl(entry);
     const supplied = /^https?:\/\//i.test(entry.originImageUrl || "")
       ? trustedResourceUrl(entry.originImageUrl).href
       : "";
