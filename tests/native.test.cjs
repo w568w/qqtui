@@ -1203,6 +1203,10 @@ test('merged and batch message relay preserve order, validate source IDs, and re
   assert.deepEqual(mergedCalls[0][1], nativePeer(peer));
   assert.deepEqual(mergedCalls[0][2], nativePeer(target));
   await assert.rejects(
+    b.call('messages.relay', { account: '123', epoch: b.epoch, peer, ids: ['10', '11'], merge: false, names: ['A', 'B'], target }, {}),
+    /Invalid relay sender names/,
+  );
+  await assert.rejects(
     b.call('messages.relay', { account: '123', epoch: b.epoch, peer, ids: ['10', '99'], merge: true, target }, {}),
     /unavailable/,
   );
@@ -1278,11 +1282,13 @@ test('onMsgRecall attaches msg_seq without overwriting integer event.seq', async
       { elementId: '1', picElement: { fileName: 'a.gif', originImageUrl: '/download?appid=1407&fileid=abc&rkey=signed123', md5HexStr: '0123456789abcdef0123456789abcdef' } },
       { elementId: '2', picElement: { fileName: 'b.gif', originImageUrl: '/download?appid=1407&fileid=unsigned', md5HexStr: '0123456789abcdef0123456789abcdef' } },
       { elementId: '3', picElement: { fileName: 'c.jpg', originImageUrl: 'https://127.0.0.1/evil', md5HexStr: 'fedcba9876543210fedcba9876543210' } },
-      { elementId: '4', marketFaceElement: { emojiId: '0123456789abcdef0123456789abcdef', faceName: '[开心]' } },
+      { elementId: '4', picElement: { fileName: 'd.jpg', md5HexStr: '0123456789abcdef0123456789abcdef' } },
+      { elementId: '5', marketFaceElement: { emojiId: '0123456789abcdef0123456789abcdef', faceName: '[开心]' } },
     ],
   }, '123');
   assert.equal(withUrl.attachments[0].url, 'https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=abc&rkey=signed123');
   assert.equal(withUrl.attachments[1].url, undefined);
   assert.equal(withUrl.attachments[2].url, undefined);
-  assert.equal(withUrl.attachments[3].url, 'https://gxh.vip.qq.com/club/item/parcel/item/01/0123456789abcdef0123456789abcdef/raw300.gif');
+  assert.equal(withUrl.attachments[3].url, 'https://gchat.qpic.cn/gchatpic_new/0/0-0-0123456789ABCDEF0123456789ABCDEF/0');
+  assert.equal(withUrl.attachments[4].url, 'https://gxh.vip.qq.com/club/item/parcel/item/01/0123456789abcdef0123456789abcdef/raw300.gif');
 });

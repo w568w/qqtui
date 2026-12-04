@@ -41,6 +41,8 @@ function isNativeId(value, allowZero = false) {
     BigInt(value) <= 18446744073709551615n
   );
 }
+// QQ NT stores 10-digit UINs >= 2^31 as signed 32-bit negative integers in
+// textElement.atUid; convert that int32 range back to unsigned decimal.
 function normalizeMentionUin(value) {
   const text = String(value ?? "");
   if (isNativeId(text)) return text;
@@ -145,14 +147,12 @@ function cardText(data) {
   return lines.join("\n") || "[卡片消息]";
 }
 function message(raw, account, resources = new QqResources(), names = {}) {
-  const revokeElement = (raw.elements ?? []).find(
+  const revokeGray = (raw.elements ?? []).find(
     (e) =>
       e.grayTipElement?.subElementType === 1 || e.grayTipElement?.revokeElement,
-  )?.grayTipElement?.revokeElement;
-  const recalled = (raw.elements ?? []).some(
-    (e) =>
-      e.grayTipElement?.subElementType === 1 || e.grayTipElement?.revokeElement,
-  );
+  )?.grayTipElement;
+  const revokeElement = revokeGray?.revokeElement;
+  const recalled = Boolean(revokeGray);
   const attachments = [];
   const parts = [];
   const card_parts = [];
@@ -168,20 +168,20 @@ function message(raw, account, resources = new QqResources(), names = {}) {
     if (e.textElement) {
       const content = cleanText(e.textElement.content);
       text += content;
+      // QQ NT atType: 1 = @all, 2 = @member, 4 = @self (atUid may be "0", so fall back to account).
       const atType = Number(e.textElement.atType || 0);
-      if (atType === 1 || atType === 2 || atType === 4) {
-        const uid = atType === 1 ? "" : cleanText(e.textElement.atNtUid || "");
+      if (atType === 1) {
+        mentions.push({ part: parts.length, all: true, uid: "", uin: "" });
+      } else if (atType === 2 || atType === 4) {
         const uin =
-          atType === 1
-            ? ""
-            : normalizeMentionUin(e.textElement.atUid) ||
-              (atType === 4 && isNativeId(String(account ?? ""))
-                ? String(account)
-                : "");
+          normalizeMentionUin(e.textElement.atUid) ||
+          (atType === 4 && isNativeId(String(account ?? ""))
+            ? String(account)
+            : "");
         mentions.push({
           part: parts.length,
-          all: atType === 1,
-          uid,
+          all: false,
+          uid: cleanText(e.textElement.atNtUid || ""),
           uin,
         });
       }
@@ -237,6 +237,8 @@ function message(raw, account, resources = new QqResources(), names = {}) {
       const name = faceName(e.faceElement.faceText, `表情 ${id}`);
       const source = resources.facePath(id);
       text += `[${name}]`;
+      // Keep standard QQ faces (faceType 0..4); exclude poke (faceType 5) and
+      // interactive mini-game faces (358 = dice, 359 = rock-paper-scissors).
       if (
         /^[0-9]{1,5}$/.test(id) &&
         [0, 1, 2, 3, 4].includes(faceType) &&
@@ -294,6 +296,7 @@ function message(raw, account, resources = new QqResources(), names = {}) {
       reaction_notice = cleanText(e.grayTipElement.xmlElement.content);
       text += "[表情回应]";
     } else {
+      // busiId 1061 is QQ's poke gray tip; its first two "qq" items are actor and target.
       if (!poke && String(e.grayTipElement?.jsonGrayTipElement?.busiId ?? "") === "1061") {
         const jsonStr = e.grayTipElement.jsonGrayTipElement.jsonStr;
         if (typeof jsonStr === "string" && jsonStr.length <= 65536) {
@@ -642,6 +645,8 @@ class NativeBridge {
   async resolveProfiles(uins, uids, context = this.sessionContext()) {
     const uin_to_uid = {};
     const uid_to_uin = {};
+    // Some native services return masked UIDs containing "*"; reject them so
+    // fallback resolvers can supply the real UID.
     const validUid = (v) =>
       typeof v === "string" &&
       v.length > 0 &&
@@ -665,151 +670,68 @@ class NativeBridge {
         context.check();
         services.set(name, svc);
         return svc;
-      } catch (e) {
+      } catch (_) {
         context.check();
         services.set(name, null);
         return null;
       }
     };
-    const missingUins = () => uins.filter((uin) => !uin_to_uid[uin]);
-    const missingUids = () => uids.filter((uid) => !uid_to_uin[uid]);
-    const acceptUinMap = (map) => {
-      for (const [k, v] of entriesOf(map)) {
-        const uin = String(k);
-        const uid = cleanText(v || "");
-        if (uins.includes(uin) && !uin_to_uid[uin] && validUid(uid))
-          uin_to_uid[uin] = uid;
-      }
-    };
-    const acceptUidMap = (map) => {
-      for (const [k, v] of entriesOf(map)) {
-        const uid = String(k);
-        const uin = String(v ?? "");
-        if (uids.includes(uid) && !uid_to_uin[uid] && isNativeId(uin))
-          uid_to_uin[uid] = uin;
-      }
-    };
-    if (missingUins().length) {
-      try {
-        const uix = service("getUixConvertService");
-        if (typeof uix?.getUid === "function") {
-          const res = await uix.getUid(missingUins());
+    const fill = async (target, wanted, steps, normalize) => {
+      for (const [svcName, method, call, unpack] of steps) {
+        const missing = wanted.filter((k) => !target[k]);
+        if (!missing.length) break;
+        try {
+          const svc = service(svcName);
+          if (typeof svc?.[method] !== "function") continue;
+          const res = await call(svc, missing);
           context.check();
-          acceptUinMap(res?.uidInfo ?? res);
-        }
-      } catch (e) {
-        context.check();
-      }
-    }
-    if (missingUins().length) {
-      try {
-        const profile = service("getProfileService");
-        if (typeof profile?.getUidByUin === "function") {
-          const res = await profile.getUidByUin(
-            "FriendsServiceImpl",
-            missingUins(),
-          );
-          context.check();
-          acceptUinMap(res);
-        }
-      } catch (e) {
-        context.check();
-      }
-    }
-    if (missingUins().length) {
-      try {
-        const group = service("getGroupService");
-        if (typeof group?.getUidByUins === "function") {
-          const res = await group.getUidByUins(missingUins());
-          context.check();
-          acceptUinMap(res?.uids ?? res);
-        }
-      } catch (e) {
-        context.check();
-      }
-    }
-    for (const uin of missingUins()) {
-      for (const c of this.contacts.values()) {
-        if (
-          [1, 100].includes(c.chatType) &&
-          String(c.peerUin ?? "") === uin &&
-          validUid(String(c.peerUid || ""))
-        ) {
-          uin_to_uid[uin] = cleanText(c.peerUid);
-          break;
-        }
-      }
-    }
-    if (missingUids().length) {
-      try {
-        const uix = service("getUixConvertService");
-        if (typeof uix?.getUin === "function") {
-          const res = await uix.getUin(missingUids());
-          context.check();
-          acceptUidMap(res?.uinInfo ?? res);
-        }
-      } catch (e) {
-        context.check();
-      }
-    }
-    if (missingUids().length) {
-      try {
-        const profile = service("getProfileService");
-        if (typeof profile?.getUinByUid === "function") {
-          const res = await profile.getUinByUid(
-            "FriendsServiceImpl",
-            missingUids(),
-          );
-          context.check();
-          acceptUidMap(res);
-        }
-      } catch (e) {
-        context.check();
-      }
-    }
-    if (missingUids().length) {
-      try {
-        const group = service("getGroupService");
-        if (typeof group?.getUinByUids === "function") {
-          const res = await group.getUinByUids(missingUids());
-          context.check();
-          acceptUidMap(res?.uins ?? res);
-        }
-      } catch (e) {
-        context.check();
-      }
-    }
-    if (missingUids().length) {
-      try {
-        const profile = service("getProfileService");
-        if (typeof profile?.getCoreAndBaseInfo === "function") {
-          const infos = await profile.getCoreAndBaseInfo(
-            "nodeStore",
-            missingUids(),
-          );
-          context.check();
-          for (const [uid, info] of entriesOf(infos)) {
-            const uin = String(info?.coreInfo?.uin ?? info?.uin ?? "");
-            if (uids.includes(String(uid)) && !uid_to_uin[uid] && isNativeId(uin))
-              uid_to_uin[uid] = uin;
+          for (const [rawKey, rawVal] of entriesOf(unpack(res))) {
+            const key = String(rawKey);
+            const val = normalize(rawVal);
+            if (wanted.includes(key) && !target[key] && val) target[key] = val;
           }
-        }
-      } catch (e) {
-        context.check();
-      }
-    }
-    for (const uid of missingUids()) {
-      for (const c of this.contacts.values()) {
-        const uin = String(c.peerUin ?? "");
-        if (
-          [1, 100].includes(c.chatType) &&
-          String(c.peerUid || "") === uid &&
-          isNativeId(uin)
-        ) {
-          uid_to_uin[uid] = uin;
-          break;
+        } catch (_) {
+          context.check();
         }
       }
+    };
+    await fill(
+      uin_to_uid,
+      uins,
+      [
+        ["getUixConvertService", "getUid", (s, ids) => s.getUid(ids), (r) => r?.uidInfo ?? r],
+        ["getProfileService", "getUidByUin", (s, ids) => s.getUidByUin("FriendsServiceImpl", ids), (r) => r],
+        ["getGroupService", "getUidByUins", (s, ids) => s.getUidByUins(ids), (r) => r?.uids ?? r],
+      ],
+      (v) => {
+        const uid = cleanText(v || "");
+        return validUid(uid) ? uid : "";
+      },
+    );
+    await fill(
+      uid_to_uin,
+      uids,
+      [
+        ["getUixConvertService", "getUin", (s, ids) => s.getUin(ids), (r) => r?.uinInfo ?? r],
+        ["getProfileService", "getUinByUid", (s, ids) => s.getUinByUid("FriendsServiceImpl", ids), (r) => r],
+        ["getGroupService", "getUinByUids", (s, ids) => s.getUinByUids(ids), (r) => r?.uins ?? r],
+        ["getProfileService", "getCoreAndBaseInfo", (s, ids) => s.getCoreAndBaseInfo("nodeStore", ids), (r) => r],
+      ],
+      (v) => {
+        const uin = String(v?.coreInfo?.uin ?? v?.uin ?? v ?? "");
+        return isNativeId(uin) ? uin : "";
+      },
+    );
+    // Fall back to private/temp chat contacts only (chatType 1/100) so group
+    // codes and mailbox IDs are never mixed into user UIN <-> UID mappings.
+    for (const c of this.contacts.values()) {
+      if (![1, 100].includes(c.chatType)) continue;
+      const uin = String(c.peerUin ?? "");
+      const uid = cleanText(c.peerUid || "");
+      if (uins.includes(uin) && !uin_to_uid[uin] && validUid(uid))
+        uin_to_uid[uin] = uid;
+      if (uids.includes(uid) && !uid_to_uin[uid] && isNativeId(uin))
+        uid_to_uin[uid] = uin;
     }
     context.check();
     return { uin_to_uid, uid_to_uin };
@@ -1913,9 +1835,11 @@ class NativeBridge {
         throw new Error("Message ID required");
       if (p.merge !== undefined && typeof p.merge !== "boolean")
         throw new Error("Invalid relay merge flag");
+      const merge = p.merge === true;
       if (
         p.names !== undefined &&
-        (!Array.isArray(p.names) ||
+        (!merge ||
+          !Array.isArray(p.names) ||
           p.names.length !== ids.length ||
           p.names.some((n) => typeof n !== "string" || n.length > 128))
       )
@@ -1923,7 +1847,6 @@ class NativeBridge {
       const target = nativePeer(p.target);
       if (target.chatType === 103)
         throw new Error("QQ mailbox reminders are read-only");
-      const merge = p.merge === true;
       if (
         merge
           ? typeof context.msg.multiForwardMsgWithComment !== "function"
@@ -2283,26 +2206,57 @@ class NativeBridge {
       if (!s || typeof s !== "object") throw new Error("Invalid text segment");
       if (s.all !== undefined && typeof s.all !== "boolean")
         throw new Error("Invalid mention flag");
-      const segText = s.all === true && s.text === undefined ? "" : s.text;
-      if (typeof segText !== "string") throw new Error("Invalid text segment");
-      if (!segText && !s.uid && !s.all) continue;
-      if (s.all && peer.chatType !== 2)
-        throw new Error("Group-wide mentions require a group conversation");
-      if (s.all && s.uid)
-        throw new Error("Cannot combine group-wide and member mentions");
-      if (s.uid && (peer.chatType !== 2 || typeof s.uin !== "string"))
-        throw new Error("Mentions require a group member");
-      elements.push({
-        elementType: 1,
-        elementId: "",
-        textElement: {
-          content: s.all && !segText ? "@全体成员" : segText,
-          atType: s.all ? 1 : s.uid ? 2 : 0,
-          atUid: s.all ? "all" : s.uin || "",
-          atNtUid: s.all ? "all" : s.uid || "",
-          atTinyId: "",
-        },
-      });
+      if (s.all) {
+        // Group-wide @all mention (text is optional, defaults to "@全体成员").
+        if (s.text !== undefined && typeof s.text !== "string")
+          throw new Error("Invalid text segment");
+        if (peer.chatType !== 2)
+          throw new Error("Group-wide mentions require a group conversation");
+        if (s.uid)
+          throw new Error("Cannot combine group-wide and member mentions");
+        elements.push({
+          elementType: 1,
+          elementId: "",
+          textElement: {
+            content: s.text || "@全体成员",
+            atType: 1,
+            atUid: "all",
+            atNtUid: "all",
+            atTinyId: "",
+          },
+        });
+      } else if (s.uid) {
+        // Group member mention.
+        if (typeof s.text !== "string") throw new Error("Invalid text segment");
+        if (peer.chatType !== 2 || typeof s.uin !== "string")
+          throw new Error("Mentions require a group member");
+        elements.push({
+          elementType: 1,
+          elementId: "",
+          textElement: {
+            content: s.text,
+            atType: 2,
+            atUid: s.uin,
+            atNtUid: s.uid,
+            atTinyId: "",
+          },
+        });
+      } else {
+        // Plain text segment.
+        if (typeof s.text !== "string") throw new Error("Invalid text segment");
+        if (!s.text) continue;
+        elements.push({
+          elementType: 1,
+          elementId: "",
+          textElement: {
+            content: s.text,
+            atType: 0,
+            atUid: "",
+            atNtUid: "",
+            atTinyId: "",
+          },
+        });
+      }
     }
     for (const a of p.attachments ?? []) {
       if (!["image", "sticker", "face", "file"].includes(a.kind))
