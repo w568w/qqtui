@@ -72,10 +72,130 @@ class QqResources {
         : "";
     this.downloads = new Map();
     this.faces = new Map();
+    this.resolvedFacePaths = new Map();
     this.reload();
+  }
+  registerFaceRows(rows, { overwrite = false, groupName = "", panelCategory } = {}) {
+    let changed = false;
+    for (const row of rows || []) {
+      if (!row || typeof row !== "object") continue;
+      const id = String(row.QSid ?? row.emojiId ?? "");
+      if (!/^[0-9]{1,5}$/.test(id)) continue;
+      if (!overwrite && this.faces.has(id)) continue;
+      const stickerType =
+        row.AniStickerType ??
+        (row.aniStickerPackId ? row.emojiType : undefined);
+      const next = {
+        id,
+        name: faceName(row.QDes || row.describe, `表情 ${id}`),
+        qzoneCode: String(row.qzoneCode ?? row.QCid ?? ""),
+        emojiType: Number(row.emojiType || 0),
+        groupName: String(row.groupName || groupName || ""),
+        panelCategory:
+          row.panelCategory !== undefined
+            ? Number(row.panelCategory)
+            : panelCategory !== undefined
+              ? Number(panelCategory)
+              : undefined,
+        native: {
+          faceIndex: Number(id),
+          faceType: stickerType ? 3 : Number(id) >= 222 ? 2 : 1,
+          faceText: row.QDes || row.describe,
+          stickerId: row.AniStickerId ?? row.aniStickerId,
+          stickerType,
+          packId: row.AniStickerPackId ?? row.aniStickerPackId,
+          sourceType: 1,
+        },
+      };
+      const prev = this.faces.get(id);
+      if (
+        !prev ||
+        prev.name !== next.name ||
+        prev.qzoneCode !== next.qzoneCode ||
+        prev.groupName !== next.groupName ||
+        prev.panelCategory !== next.panelCategory
+      )
+        changed = true;
+      this.faces.set(id, next);
+    }
+    return changed;
+  }
+  mergeSysEmojiResult(payload, { overwrite = true } = {}) {
+    if (!payload || typeof payload !== "object") return false;
+    let changed = false;
+    const panels = [];
+    const seen = new Set();
+    const visit = (node, category) => {
+      if (!node || typeof node !== "object" || seen.has(node)) return;
+      seen.add(node);
+      const groups = node.SysEmojiGroupList || node.sysEmojiGroupList;
+      if (Array.isArray(groups)) {
+        panels.push({ list: groups, category });
+        return;
+      }
+      for (const [key, value] of Object.entries(node)) {
+        if (!value || typeof value !== "object") continue;
+        const nextCategory =
+          key === "normalPanelResult"
+            ? 1
+            : key === "superPanelResult"
+              ? 2
+              : key === "redHeartPanelResult"
+                ? 3
+                : category;
+        visit(value, nextCategory);
+      }
+    };
+    visit(payload, undefined);
+    for (const { list, category } of panels) {
+      for (const group of list) {
+        const rows = group?.SysEmojiList || group?.sysEmojiList || [];
+        if (
+          this.registerFaceRows(rows, {
+            overwrite,
+            groupName: group?.groupName || "",
+            panelCategory: category,
+          })
+        )
+          changed = true;
+      }
+    }
+    return changed;
+  }
+  setFacePath(id, candidate) {
+    if (!/^[0-9]{1,5}$/.test(id) || !candidate) return "";
+    const files = [];
+    if (typeof candidate === "string") {
+      files.push(
+        candidate,
+        path.join(candidate, `${id}.png`),
+        path.join(candidate, "apng", `${id}.png`),
+        path.join(candidate, "png", `${id}.png`),
+      );
+    } else if (typeof candidate === "object") {
+      for (const dir of [
+        candidate.apngDirPath,
+        candidate.pngDirPath,
+        candidate.path,
+        candidate.staticPath,
+      ]) {
+        if (typeof dir !== "string" || !dir) continue;
+        files.push(dir, path.join(dir, `${id}.png`));
+      }
+    }
+    for (const file of files) {
+      try {
+        if (fs.statSync(file).isFile()) {
+          this.resolvedFacePaths.set(id, file);
+          return file;
+        }
+      } catch (_) {}
+    }
+    return "";
   }
   reload() {
     this.faces.clear();
+    this.resolvedFacePaths.clear();
     this.errors = [];
     const configs = [
       ...this.emojiResources.map((dir) =>
@@ -87,33 +207,8 @@ class QqResources {
       if (!fs.existsSync(file)) continue;
       try {
         const config = JSON.parse(fs.readFileSync(file, "utf8"));
-        const rows =
-          config.sysface ||
-          Object.values(config).flatMap((panel) =>
-            (panel.SysEmojiGroupList || []).flatMap(
-              (group) => group.SysEmojiList || [],
-            ),
-          );
-        for (const row of rows) {
-          const id = String(row.QSid ?? row.emojiId ?? "");
-          if (!/^[0-9]{1,5}$/.test(id) || this.faces.has(id)) continue;
-          const stickerType =
-            row.AniStickerType ??
-            (row.aniStickerPackId ? row.emojiType : undefined);
-          this.faces.set(id, {
-            id,
-            name: faceName(row.QDes || row.describe, `表情 ${id}`),
-            native: {
-              faceIndex: Number(id),
-              faceType: stickerType ? 3 : Number(id) >= 222 ? 2 : 1,
-              faceText: row.QDes || row.describe,
-              stickerId: row.AniStickerId ?? row.aniStickerId,
-              stickerType,
-              packId: row.AniStickerPackId ?? row.aniStickerPackId,
-              sourceType: 1,
-            },
-          });
-        }
+        if (Array.isArray(config.sysface)) this.registerFaceRows(config.sysface);
+        else this.mergeSysEmojiResult(config, { overwrite: false });
       } catch (error) {
         this.errors.push(`QQ emoji metadata: ${file}: ${error.message}`);
       }
@@ -121,6 +216,8 @@ class QqResources {
   }
   facePath(id) {
     if (!/^[0-9]{1,5}$/.test(id)) return "";
+    const resolved = this.resolvedFacePaths.get(id);
+    if (resolved && fs.existsSync(resolved)) return resolved;
     const files = [
       ...this.emojiResources.flatMap((root) => [
         path.join(root, "apng", `s${id}.png`),

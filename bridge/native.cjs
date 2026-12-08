@@ -234,7 +234,10 @@ function message(raw, account, resources = new QqResources(), names = {}) {
     } else if (e.faceElement) {
       const id = String(e.faceElement.faceIndex);
       const faceType = Number(e.faceElement.faceType || 0);
-      const name = faceName(e.faceElement.faceText, `表情 ${id}`);
+      const name = faceName(
+        e.faceElement.faceText,
+        resources.faces.get(id)?.name || `表情 ${id}`,
+      );
       const source = resources.facePath(id);
       text += `[${name}]`;
       // Keep standard QQ faces (faceType 0..4); exclude poke (faceType 5) and
@@ -424,6 +427,12 @@ class NativeBridge {
       stateDir: path.dirname(this.journal),
     });
     this.stickers = new Map();
+    this.baseEmoji = null;
+    this.baseEmojiPending = new Set();
+    this.baseEmojiFailed = new Map();
+    this.baseEmojiInvalidateTimer = null;
+    this.baseEmojiSyncedEpoch = "";
+    this.baseEmojiSyncInFlight = false;
     this.journalStore = new Journal(this.journal);
     this.presentation = new Presentation(this);
     this.journalStore.open().catch((error) => {
@@ -557,8 +566,13 @@ class NativeBridge {
     this.phase = "ready";
     this.msg = this.session.getMsgService();
     this.recent = this.session.getRecentContactService();
+    this.baseEmoji =
+      typeof this.session?.getBaseEmojiService === "function"
+        ? this.session.getBaseEmojiService()
+        : null;
     this.subscribe();
     this.event("status", { status: this.status() });
+    this.syncBaseEmojis();
     logger.log("[qqtui] native session ready");
   }
   status() {
@@ -740,7 +754,163 @@ class NativeBridge {
     context.check();
     const groups = await this.presentation.messageNames(raws);
     context.check();
-    return raws.map(raw => message(raw, context.account, this.resources, groups.get(String(raw.peerUid))));
+    const list = raws.map(raw => message(raw, context.account, this.resources, groups.get(String(raw.peerUid))));
+    this.ensureMissingFaces(list);
+    return list;
+  }
+  scheduleFaceInvalidation(epoch = this.epoch) {
+    if (this.baseEmojiInvalidateTimer) return;
+    this.baseEmojiInvalidateTimer = setTimeout(() => {
+      this.baseEmojiInvalidateTimer = null;
+      if (this.phase === "ready" && this.epoch === epoch)
+        this.event("messages.invalidated");
+    }, 120);
+    this.baseEmojiInvalidateTimer.unref?.();
+  }
+  resolveFacePaths(ids) {
+    const service = this.baseEmoji;
+    if (
+      !service ||
+      typeof service.getBaseEmojiPathByIds !== "function" ||
+      !ids.length
+    )
+      return 0;
+    let resolved = 0;
+    try {
+      const req = ids.map((id) => ({
+        emojiId: id,
+        type: this.resources.faces.get(id)?.emojiType || 1,
+      }));
+      const lookup = service.getBaseEmojiPathByIds(req);
+      const getEntry = (id) =>
+        lookup instanceof Map
+          ? lookup.get(id)
+          : lookup && typeof lookup === "object"
+            ? lookup[id]
+            : null;
+      for (const id of ids) {
+        if (this.resources.setFacePath(id, getEntry(id))) resolved++;
+      }
+    } catch (error) {
+      logger.error("[qqtui] base emoji paths:", error.message);
+    }
+    return resolved;
+  }
+  async syncBaseEmojis(force = false) {
+    const service = this.baseEmoji;
+    const epoch = this.epoch;
+    if (
+      this.phase !== "ready" ||
+      !service ||
+      typeof service.fetchFullSysEmojis !== "function"
+    )
+      return;
+    if (!force && this.baseEmojiSyncedEpoch === epoch) return;
+    if (this.baseEmojiSyncInFlight) return;
+    this.baseEmojiSyncedEpoch = epoch;
+    this.baseEmojiSyncInFlight = true;
+    try {
+      const result = await service.fetchFullSysEmojis({
+        pullMoment: 0,
+        pullType: 0,
+        refresh: false,
+        fetchAdvaceSource: false,
+        fetchBaseSource: false,
+        thresholdValue: 0,
+        expInfo: { expQqfaceEmojiTabExpKey: "" },
+      });
+      if (this.phase !== "ready" || this.epoch !== epoch) return;
+      const metaChanged = this.resources.mergeSysEmojiResult(result);
+      const pathsResolved = this.resolveFacePaths([...this.resources.faces.keys()]);
+      if (metaChanged || pathsResolved > 0) {
+        this.baseEmojiFailed.clear();
+        this.stickers.clear();
+        this.event("stickers.invalidated");
+        this.scheduleFaceInvalidation(epoch);
+      }
+    } catch (error) {
+      logger.error("[qqtui] base emoji sync:", error.message);
+    } finally {
+      this.baseEmojiSyncInFlight = false;
+    }
+  }
+  ensureMissingFaces(messages) {
+    const service = this.baseEmoji;
+    const epoch = this.epoch;
+    if (this.phase !== "ready" || !service || !Array.isArray(messages) || !messages.length)
+      return;
+    const now = Date.now();
+    const missing = new Set();
+    for (const m of messages) {
+      if (!m || m.recalled) continue;
+      for (const r of m.reactions || []) {
+        if (r.emoji_type === "1" && !r.path && /^[0-9]{1,5}$/.test(r.emoji_id))
+          missing.add(r.emoji_id);
+      }
+      for (const f of m.faces || []) {
+        const part = m.parts?.[f.part];
+        if (part?.type === "text" && /^[0-9]{1,5}$/.test(f.id))
+          missing.add(f.id);
+      }
+    }
+    const pending = [...missing].filter((id) => {
+      if (this.baseEmojiPending.has(id)) return false;
+      const failedAt = this.baseEmojiFailed.get(id);
+      if (failedAt && now - failedAt < 5 * 60 * 1000) return false;
+      return !this.resources.facePath(id);
+    });
+    if (!pending.length) return;
+    if (this.resolveFacePaths(pending) > 0)
+      this.scheduleFaceInvalidation(epoch);
+    const toDownload = pending.filter((id) => !this.resources.facePath(id));
+    if (!toDownload.length || typeof service.downloadBaseEmojiById !== "function")
+      return;
+    const slots = Math.max(0, 4 - this.baseEmojiPending.size);
+    for (const id of toDownload.slice(0, slots)) {
+      this.baseEmojiPending.add(id);
+      const face = this.resources.faces.get(id);
+      Promise.resolve(
+        service.downloadBaseEmojiById({
+          emojiId: id,
+          qzoneCode: face?.qzoneCode || "",
+          emojiInfo: {
+            idType: 0,
+            emojiId: id,
+            qzoneCode: face?.qzoneCode || "",
+            interactEmojiId: "",
+            interactStickerPackId: "",
+            interactStickerId: "",
+          },
+          groupName: face?.groupName || "",
+          panelCategory: face?.panelCategory ?? 0,
+        }),
+      )
+        .then((res) => {
+          if (this.phase !== "ready" || this.epoch !== epoch) return;
+          const found =
+            this.resources.setFacePath(
+              id,
+              res?.emojiPathInfo || res?.pathInfo || res,
+            ) ||
+            (this.resolveFacePaths([id]), this.resources.facePath(id));
+          if (found) {
+            this.baseEmojiFailed.delete(id);
+            this.scheduleFaceInvalidation(epoch);
+          } else {
+            logger.error(
+              `[qqtui] base emoji ${id}: unavailable (result=${res?.result}, errMsg=${cleanText(res?.errMsg || "")})`,
+            );
+            this.baseEmojiFailed.set(id, Date.now());
+          }
+        })
+        .catch((error) => {
+          if (this.epoch === epoch) this.baseEmojiFailed.set(id, Date.now());
+          logger.error(`[qqtui] base emoji ${id}:`, error.message);
+        })
+        .finally(() => {
+          if (this.epoch === epoch) this.baseEmojiPending.delete(id);
+        });
+    }
   }
   async messagesBySequence(peer, seq) {
     const context = this.sessionContext();
@@ -918,6 +1088,7 @@ class NativeBridge {
         this.resources.reload();
         this.stickers.clear();
         this.event("stickers.invalidated");
+        this.syncBaseEmojis(true);
       },
       onGroupFileInfoUpdate: (result) => this.groupFileRequest?.update(result),
       onRichMediaProgerssUpdate: (result) => this.transfer(result),
@@ -1028,6 +1199,15 @@ class NativeBridge {
     // declaration. Retain it once; callbacks do no work without subscribers.
     this.registrations = [];
     this.active = false;
+    this.baseEmoji = null;
+    this.baseEmojiPending.clear();
+    this.baseEmojiFailed.clear();
+    this.baseEmojiSyncedEpoch = "";
+    this.baseEmojiSyncInFlight = false;
+    if (this.baseEmojiInvalidateTimer) {
+      clearTimeout(this.baseEmojiInvalidateTimer);
+      this.baseEmojiInvalidateTimer = null;
+    }
   }
   messages(raws) {
     const subscribed = [...this.clients].some((s) => s.subscribed);
@@ -1117,6 +1297,8 @@ class NativeBridge {
         .catch(error => logger.error("[qqtui] notice names:", error.message));
     }
     if (partial.length) this.event("reactions.updated", { messages: partial });
+    if (complete.length || partial.length)
+      this.ensureMissingFaces([...complete, ...partial]);
     if (complete.length + partial.length < messages.length)
       this.event("messages.invalidated");
   }

@@ -1332,3 +1332,75 @@ test('reply lookup matches the requested message ID instead of taking msgList[0]
     /Reply message unavailable/,
   );
 });
+test('BaseEmojiService syncs metadata, resolves native paths, and downloads missing faces on demand', async t => {
+  const {b, dir} = fixture(t);
+  const events = [];
+  b.event = (name) => events.push(name);
+  const baseDir = path.join(dir, 'base-emoji');
+  const icon526 = path.join(baseDir, '526', 'apng', '526.png');
+  fs.mkdirSync(path.dirname(icon526), {recursive: true});
+  fs.writeFileSync(icon526, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  const downloaded = [];
+  b.baseEmoji = {
+    fetchFullSysEmojis: async () => ({
+      normalPanelResult: {
+        SysEmojiGroupList: [{
+          groupName: '默认',
+          SysEmojiList: [
+            {emojiId: '526', describe: '/欢迎', qzoneCode: '10526', emojiType: 1},
+            {emojiId: '520', describe: '/测试表情', qzoneCode: '10520', emojiType: 1},
+          ],
+        }],
+      },
+    }),
+    getBaseEmojiPathByIds: (reqs) => {
+      const map = new Map();
+      for (const req of reqs) {
+        if (req.emojiId === '526') map.set('526', {apngDirPath: path.dirname(icon526)});
+      }
+      return map;
+    },
+    downloadBaseEmojiById: async (req) => {
+      downloaded.push(req);
+      if (req.emojiId === '520') {
+        const target = path.join(baseDir, '520', 'png', '520.png');
+        fs.mkdirSync(path.dirname(target), {recursive: true});
+        fs.writeFileSync(target, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+        return {result: 0, emojiPathInfo: {pngDirPath: path.dirname(target)}};
+      }
+      return {result: -1, errMsg: 'not found'};
+    },
+  };
+  await b.syncBaseEmojis();
+  assert.equal(b.resources.reactionLabel('526', '1'), '欢迎');
+  assert.equal(b.resources.facePath('526'), icon526);
+  assert.equal(b.resources.reactionLabel('520', '1'), '测试表情');
+  assert.ok(events.includes('stickers.invalidated'));
+  events.length = 0;
+
+  const raw = {
+    msgId: '1', chatType: 2, peerUid: '100',
+    elements: [{elementId: 'e1', faceElement: {faceIndex: 520, faceType: 2, faceText: ''}}],
+    emojiLikesList: [
+      {emojiId: '520', emojiType: '1', likesCnt: '2'},
+      {emojiId: '521', emojiType: '1', likesCnt: '1'},
+    ],
+  };
+  const before = await b.normalizeMessages([raw]);
+  assert.equal(before[0].reactions[0].label, '测试表情');
+  assert.equal(before[0].reactions[0].path, '');
+  assert.equal(before[0].parts[0].text, '[测试表情]');
+
+  await new Promise((r) => setTimeout(r, 200));
+  assert.deepEqual(downloaded.map((d) => d.emojiId).sort(), ['520', '521']);
+  assert.equal(downloaded.find((d) => d.emojiId === '520').emojiInfo.qzoneCode, '10520');
+  assert.ok(events.includes('messages.invalidated'));
+
+  const after = await b.normalizeMessages([raw]);
+  assert.ok(after[0].reactions[0].path.endsWith(path.join('520', 'png', '520.png')));
+  assert.equal(after[0].attachments[0].kind, 'emoji');
+  assert.ok(after[0].attachments[0].path.endsWith(path.join('520', 'png', '520.png')));
+  // Failed ID 521 stays in cooldown and is not re-requested immediately.
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(downloaded.filter((d) => d.emojiId === '521').length, 1);
+});
