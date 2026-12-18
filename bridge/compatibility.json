@@ -9,11 +9,17 @@
       },
       "3.2.36-55123": {
         "wrapper_sha256": "9587c669adbfc5e785bdc4c5eed063ff4c19833dad2558afac88410f84d3a973"
+      },
+      "3.2.36-55539": {
+        "wrapper_sha256": "5a8a031ed53f591c7a4a9f5adc52f6cc5eff70f3d5dea83e94f30da9c8789513"
       }
     },
     "arm64": {
       "3.2.36-55123": {
         "wrapper_sha256": "352e1e208632d8d4701805eb70e127b6bf469bac02225f55dbd41a5077ab5848"
+      },
+      "3.2.36-55539": {
+        "wrapper_sha256": "8f70eb5107fb9556a635f1c1f4ad60bcefbe5e3ef735f003b25942937d396ed2"
       }
     }
   }
