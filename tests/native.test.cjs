@@ -1404,3 +1404,49 @@ test('BaseEmojiService syncs metadata, resolves native paths, and downloads miss
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(downloaded.filter((d) => d.emojiId === '521').length, 1);
 });
+
+test('video downloads use manual trigger parameters and ignore thumbnail completions', async t => {
+  const { b, dir } = fixture(t);
+  const peer = { chat_type: 2, uid: '100' };
+  const thumb = path.join(dir, 'Thumb', 'clip_0.png');
+  const video = path.join(dir, 'Ori', 'clip.mp4');
+  fs.mkdirSync(path.dirname(thumb), { recursive: true });
+  fs.writeFileSync(thumb, 'thumb');
+  let listener;
+  b.recent = { addKernelRecentContactListener: () => 1 };
+  b.session = {
+    ...b.session,
+    getGroupService: () => ({ addKernelGroupListener: () => 1 }),
+    getProfileService: () => ({ addKernelProfileListener: () => 1 }),
+  };
+  b.msg.addKernelMsgListener = (l) => { listener = l; return 1; };
+  b.msg.getMsgsByMsgId = async () => ({
+    result: 0,
+    msgList: [{
+      msgId: '77',
+      chatType: 2,
+      peerUid: '100',
+      elements: [{ elementId: '88', videoElement: { fileName: 'clip.mp4', fileSize: '2048', filePath: video } }],
+    }],
+  });
+  let captured;
+  b.msg.downloadRichMedia = (args) => {
+    captured = args;
+    setImmediate(() => {
+      listener.onRichMediaDownloadComplete({
+        msgId: '77', msgElementId: '88', fileDownType: 2, thumbSize: 0, filePath: thumb, fileErrCode: 0,
+      });
+      fs.writeFileSync(video, 'mp4-bytes');
+      listener.onRichMediaDownloadComplete({
+        msgId: '77', msgElementId: '88', fileDownType: 1, thumbSize: 0, filePath: video, fileErrCode: 0,
+      });
+    });
+  };
+  b.subscribe();
+  const res = await b.call('media.resolve', { account: '123', peer, id: '77', element_id: '88' }, {});
+  assert.equal(captured.downloadType, 1);
+  assert.equal(captured.downSourceType, 1);
+  assert.equal(captured.triggerType, 0);
+  assert.equal(captured.thumbSize, 0);
+  assert.equal(res.path, video);
+});

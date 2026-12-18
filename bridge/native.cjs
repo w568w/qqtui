@@ -1095,9 +1095,15 @@ class NativeBridge {
       onRichMediaUploadComplete: (result) => this.transfer(result, true),
       onRichMediaDownloadComplete: (result) => {
         this.transfer(result, true);
-        const request = this.mediaWaiters.get(`file:${result.commonFileInfo?.fileModelId || result.fileModelId}`)
+        const byModel = this.mediaWaiters.get(`file:${result.commonFileInfo?.fileModelId || result.fileModelId}`);
+        const request = byModel
           || this.mediaWaiters.get(`${result.msgId}:${result.msgElementId}`);
         if (request) {
+          if (
+            !byModel &&
+            (Number(result.fileDownType) === 2 || Number(result.thumbSize || 0) !== 0)
+          )
+            return;
           const code = result.fileErrCode ?? result.result ?? 0;
           if (String(code) !== "0")
             request.finish(
@@ -2830,9 +2836,9 @@ class NativeBridge {
         { msgId: downloadId, msgElementId: p.element_id, totalSize: v.fileSize || "0" },
         e.picElement ? 90000 : 120000, () => context.msg.downloadRichMedia({
           fileModelId: "0",
-          downSourceType: 0,
+          downSourceType: e.videoElement ? 1 : 0,
           downloadScene: 0,
-          triggerType: 1,
+          triggerType: e.videoElement ? 0 : 1,
           msgId: String(downloadId),
           chatType: peer.chatType,
           peerUid: peer.peerUid,
