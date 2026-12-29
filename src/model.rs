@@ -87,6 +87,14 @@ pub struct Conversation {
     #[serde(default)]
     pub children: Vec<Conversation>,
 }
+fn deserialize_dim<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<i64>::deserialize(deserializer)?
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(0))
+}
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Attachment {
     #[serde(skip)]
@@ -102,9 +110,9 @@ pub struct Attachment {
     pub path: String,
     #[serde(default)]
     pub size: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_dim")]
     pub width: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_dim")]
     pub height: u32,
 }
 impl Attachment {
@@ -525,47 +533,6 @@ pub fn safe_text(s: &str) -> String {
         .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn reaction_notices_parse_exact_sequences_and_never_render_as_generic_system_messages() {
-        let mut message=Message {reaction_notice:Some("<gtip><qq uin=\"u_actor\" jp=\"123\" nm=\"Alice &amp; Bob\"/><url msgseq=\"18446744073709551615\"/><face id=\"76\"/></gtip>".into()),..Default::default()};
-        let notice = message.reaction_reference().unwrap();
-        assert_eq!(notice.seq, "18446744073709551615");
-        assert_eq!(notice.actor, "Alice & Bob");
-        message
-            .notice_names
-            .insert("u_actor".into(), "群名片".into());
-        assert_eq!(message.reaction_reference().unwrap().actor, "群名片");
-        message.reply_to = Some("unrelated".into());
-        assert_eq!(
-            message.quote_key().as_deref(),
-            Some("seq:18446744073709551615")
-        );
-        assert!(
-            matches!(message.render_parts().as_slice(),[MessagePart::Text {text}] if text.contains("表情回应") && !text.contains("系统消息"))
-        );
-        let invalid = Message {
-            reaction_notice: Some("<gtip><url msgseq=\"bad\"/></gtip>".into()),
-            ..Default::default()
-        };
-        assert!(invalid.reaction_reference().is_none());
-    }
-    #[test]
-    fn recall_clears_reactions_and_structured_notification_content() {
-        let mut message = Message {
-            reactions: vec![Reaction::default()],
-            reaction_notice: Some("notice".into()),
-            ..Default::default()
-        };
-        message.retract();
-        assert!(message.reactions.is_empty());
-        assert!(message.reaction_notice.is_none());
-        assert!(message.parts.is_empty());
-    }
-}
-
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 pub struct SpeechPermission {
     pub state: String,
@@ -606,5 +573,67 @@ impl SpeechPermission {
             ));
         }
         text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reaction_notices_parse_exact_sequences_and_never_render_as_generic_system_messages() {
+        let mut message=Message {reaction_notice:Some("<gtip><qq uin=\"u_actor\" jp=\"123\" nm=\"Alice &amp; Bob\"/><url msgseq=\"18446744073709551615\"/><face id=\"76\"/></gtip>".into()),..Default::default()};
+        let notice = message.reaction_reference().unwrap();
+        assert_eq!(notice.seq, "18446744073709551615");
+        assert_eq!(notice.actor, "Alice & Bob");
+        message
+            .notice_names
+            .insert("u_actor".into(), "群名片".into());
+        assert_eq!(message.reaction_reference().unwrap().actor, "群名片");
+        message.reply_to = Some("unrelated".into());
+        assert_eq!(
+            message.quote_key().as_deref(),
+            Some("seq:18446744073709551615")
+        );
+        assert!(
+            matches!(message.render_parts().as_slice(),[MessagePart::Text {text}] if text.contains("表情回应") && !text.contains("系统消息"))
+        );
+        let invalid = Message {
+            reaction_notice: Some("<gtip><url msgseq=\"bad\"/></gtip>".into()),
+            ..Default::default()
+        };
+        assert!(invalid.reaction_reference().is_none());
+    }
+    #[test]
+    fn recall_clears_reactions_and_structured_notification_content() {
+        let mut message = Message {
+            reactions: vec![Reaction::default()],
+            reaction_notice: Some("notice".into()),
+            ..Default::default()
+        };
+        message.retract();
+        assert!(message.reactions.is_empty());
+        assert!(message.reaction_notice.is_none());
+        assert!(message.parts.is_empty());
+    }
+    #[test]
+    fn attachment_dimensions_clamp_negative_and_null_values_to_zero() {
+        let negative: Attachment = serde_json::from_value(serde_json::json!({
+            "kind": "image",
+            "name": "a.png",
+            "path": "",
+            "width": -1,
+            "height": -1
+        }))
+        .unwrap();
+        assert_eq!((negative.width, negative.height), (0, 0));
+        let null_dim: Attachment = serde_json::from_value(serde_json::json!({
+            "kind": "image",
+            "name": "a.png",
+            "path": "",
+            "width": null,
+            "height": 640
+        }))
+        .unwrap();
+        assert_eq!((null_dim.width, null_dim.height), (0, 640));
     }
 }

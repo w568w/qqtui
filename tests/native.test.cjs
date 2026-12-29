@@ -1450,3 +1450,19 @@ test('video downloads use manual trigger parameters and ignore thumbnail complet
   assert.equal(captured.thumbSize, 0);
   assert.equal(res.path, video);
 });
+
+test('attachment dimensions clamp negative and non-finite native sizes to zero', () => {
+  const m = message({
+    msgId: '1',
+    chatType: 2,
+    peerUid: '100',
+    elements: [
+      { elementId: 'e1', picElement: { fileName: 'neg.png', picWidth: -1, picHeight: -1 } },
+      { elementId: 'e2', picElement: { fileName: 'nan.png', picWidth: 'bad', picHeight: 320.9 } },
+    ],
+  }, '123');
+  assert.deepEqual(
+    m.attachments.map((a) => [a.width, a.height]),
+    [[0, 0], [0, 320]],
+  );
+});

@@ -214,6 +214,12 @@ function message(raw, account, resources = new QqResources(), names = {}) {
                 ? "audio"
                 : "file";
       const url = e.picElement ? resources.imageUrl(v) : "";
+      const dim = (n) => {
+        const value = Number(n);
+        return Number.isFinite(value) && value > 0 && value <= 0xffffffff
+          ? Math.trunc(value)
+          : 0;
+      };
       attachments.push({
         element_id: String(e.elementId),
         kind,
@@ -227,8 +233,8 @@ function message(raw, account, resources = new QqResources(), names = {}) {
               "",
         ...(url ? { url } : {}),
         size: String(v.fileSize ?? 0),
-        width: Number(v.picWidth || 0),
-        height: Number(v.picHeight || 0),
+        width: dim(v.picWidth),
+        height: dim(v.picHeight),
       });
       parts.push({ type: "attachment", element_id: String(e.elementId) });
     } else if (e.faceElement) {
