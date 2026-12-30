@@ -718,12 +718,20 @@ impl Media {
 pub struct ClipboardAccess {
     #[cfg(windows)]
     handle: Arc<std::sync::Mutex<Option<arboard::Clipboard>>>,
+    osc5522: Option<crate::osc5522::Osc5522Client>,
 }
 impl ClipboardAccess {
+    pub fn set_osc5522(&mut self, client: Option<crate::osc5522::Osc5522Client>) {
+        self.osc5522 = client;
+    }
     pub async fn copy(&self, text: &str) -> Result<()> {
         #[cfg(target_os = "linux")]
         {
-            linux_copy(text).await
+            if crate::osc5522::use_terminal_clipboard() {
+                crate::osc5522::osc52_copy(text)
+            } else {
+                linux_copy(text).await
+            }
         }
         #[cfg(windows)]
         {
@@ -750,7 +758,15 @@ impl ClipboardAccess {
     pub async fn paste(&self, cache: &Path) -> Result<Clipboard> {
         #[cfg(target_os = "linux")]
         {
-            linux_paste(cache).await
+            if crate::osc5522::use_terminal_clipboard() {
+                if let Some(client) = &self.osc5522 {
+                    client.paste(cache).await
+                } else {
+                    bail!("当前终端未启用 OSC 5522 剪贴板通道")
+                }
+            } else {
+                linux_paste(cache).await
+            }
         }
         #[cfg(windows)]
         {

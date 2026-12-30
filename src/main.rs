@@ -5,6 +5,7 @@ mod ime;
 mod media;
 mod model;
 mod notifications;
+mod osc5522;
 mod platform;
 mod runtime;
 mod store;
@@ -80,6 +81,7 @@ async fn main() -> Result<()> {
     }
     match cli.command {
         None => {
+            let osc = osc5522::start_proxy();
             let selected = if cli.account.is_none() {
                 accounts::choose(&base).await?
             } else {
@@ -88,7 +90,7 @@ async fn main() -> Result<()> {
             if let Some(selected) = selected {
                 accounts::ensure_started(&base, &selected).await?;
                 accounts::login_if_needed(&selected).await?;
-                app::run(selected).await?;
+                app::run(selected, osc).await?;
             }
         }
         Some(Command::Accounts) => println!(

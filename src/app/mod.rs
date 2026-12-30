@@ -2221,10 +2221,18 @@ mod tests {
                 .is_empty()
         );
         assert!(
+            app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT))
+                .is_empty()
+        );
+        assert!(
+            app.key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL))
+                .is_empty()
+        );
+        assert!(
             app.terminal(TerminalEvent::Paste("中文\n测试".into()))
                 .is_empty()
         );
-        assert_eq!(app.chat().unwrap().draft.text, "\n中文\n测试");
+        assert_eq!(app.chat().unwrap().draft.text, "\n\n\n中文\n测试");
         assert!(matches!(
             app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
                 .as_slice(),
@@ -2234,7 +2242,7 @@ mod tests {
             app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL))
                 .is_empty()
         );
-        assert_eq!(app.chat().unwrap().draft.text, "\n中文\n测试");
+        assert_eq!(app.chat().unwrap().draft.text, "\n\n\n中文\n测试");
     }
     #[test]
     fn rendering_handles_small_terminals_and_wide_characters() {

@@ -1605,7 +1605,7 @@ fn parse_contacts(value: Value) -> Result<Vec<Conversation>> {
     serde_json::from_value(value["items"].clone()).context("联系人桥接结构不匹配")
 }
 
-pub async fn run(paths: Paths) -> Result<()> {
+pub async fn run(paths: Paths, osc: Option<crate::osc5522::Osc5522Proxy>) -> Result<()> {
     use crossterm::{
         event::{
             EnableBracketedPaste, EnableFocusChange, EnableMouseCapture, EventStream,
@@ -1614,6 +1614,10 @@ pub async fn run(paths: Paths) -> Result<()> {
         execute,
     };
     use futures::StreamExt;
+    let (osc_client, mut osc_paste_rx, _osc_guard) = match osc {
+        Some(proxy) => (Some(proxy.client), Some(proxy.paste_rx), Some(proxy.guard)),
+        None => (None, None, None),
+    };
     paths.create()?;
     let store = Store::open(&paths.state.join("cache.sqlite3")).await?;
     let mut app = App::new(paths.config()?);
@@ -1660,9 +1664,11 @@ pub async fn run(paths: Paths) -> Result<()> {
         status_pending: false,
         status_again: false,
     };
+    controller.clipboard.set_osc5522(osc_client.clone());
     if let Some(peer) = app.selected_peer.clone() {
         controller.load_chat(&mut app, &peer);
     }
+    let _raw = crate::osc5522::enter_raw_mode();
     let mut terminal = ratatui::init();
     let _restore = TerminalGuard;
     execute!(
@@ -1685,6 +1691,7 @@ pub async fn run(paths: Paths) -> Result<()> {
     let input_method =
         crate::ime::InputMethod::start(app.config.auto_switch_ime, app.config.ime_ascii.clone());
     let mut ime_focused = true;
+    let _mode_5522 = osc_client.is_some().then(crate::osc5522::enable_mode_5522);
     let mut terminal_events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(50));
     let mut last_connect = Instant::now() - Duration::from_secs(3);
@@ -1791,6 +1798,33 @@ pub async fn run(paths: Paths) -> Result<()> {
                         for action in app.terminal(event) { controller.action(&mut app, action); }
                     },
                     Some(Err(e))=>return Err(e.into()),None=>app.quit=true,
+                },
+                Some(offer) = async {
+                    match osc_paste_rx.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if let Some(client) = osc_client.clone() {
+                        let allow_image = !app.modal.is_open() && app.draft_editable();
+                        let peer = app.selected_peer.clone();
+                        let generation = peer
+                            .as_ref()
+                            .and_then(|p| app.chats.get(p))
+                            .map_or(0, |c| c.composer_generation);
+                        let cache = paths.cache.clone();
+                        let tx = controller.sender(&app);
+                        tokio::spawn(async move {
+                            let result = client.paste_offer(&cache, &offer, allow_image).await;
+                            let _ = tx
+                                .send_local(Work::TerminalPaste {
+                                    peer,
+                                    generation,
+                                    result,
+                                })
+                                .await;
+                        });
+                    }
                 },
                 Some(result)=media.rx.recv()=>{
                     app.dirty |= media.complete(result);

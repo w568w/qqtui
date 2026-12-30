@@ -155,6 +155,11 @@ pub enum Work {
         generation: u64,
         result: Result<Clipboard>,
     },
+    TerminalPaste {
+        peer: Option<Peer>,
+        generation: u64,
+        result: Result<Option<Clipboard>>,
+    },
     Attachment {
         peer: Peer,
         generation: u64,
@@ -1130,6 +1135,31 @@ pub(crate) fn apply_work(app: &mut App, controller: &mut Controller, store: &Sto
                 Err(e) => app.operation_error(&e),
             }
         }
+        Work::TerminalPaste {
+            peer,
+            generation,
+            result,
+        } => match result {
+            Ok(Some(Clipboard::Text(text))) => {
+                for action in app.terminal(TerminalEvent::Paste(text)) {
+                    controller.action(app, action);
+                }
+            }
+            Ok(Some(Clipboard::Attachments(files))) => {
+                if let Some(peer) = peer
+                    && app.selected_peer.as_ref() == Some(&peer)
+                    && app.draft_editable()
+                    && !app.modal.is_open()
+                    && let Some(chat) = app.chats.get_mut(&peer)
+                    && chat.composer_generation == generation
+                {
+                    chat.draft.attachments.extend(files);
+                    chat.changed();
+                }
+            }
+            Ok(None) => {}
+            Err(e) => app.operation_error(&e),
+        },
         Work::Attachment {
             peer,
             generation,

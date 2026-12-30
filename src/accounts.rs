@@ -150,6 +150,7 @@ pub async fn choose_backend(base: &Paths) -> Result<Option<Paths>> {
 }
 
 async fn pick(base: &Paths, accounts: Vec<Account>, backend: bool) -> Result<Option<Paths>> {
+    let _raw = crate::osc5522::enter_raw_mode();
     let mut terminal = ratatui::init();
     let _restore = Terminal;
     let mut events = EventStream::new();

@@ -371,7 +371,8 @@ impl App {
             if name == self.binding("send") {
                 return vec![Action::Send];
             }
-            if name == self.binding("newline") {
+            if name == self.binding("newline") || matches!(name.as_str(), "shift-enter" | "ctrl-j")
+            {
                 if !self.staging
                     && let Some(c) = self.chat_mut()
                 {
@@ -1658,6 +1659,11 @@ fn key_name(key: KeyEvent) -> String {
     }
     if key.modifiers.contains(KeyModifiers::ALT) {
         s.push_str("alt-");
+    }
+    if key.modifiers.contains(KeyModifiers::SHIFT)
+        && !matches!(key.code, KeyCode::Char(c) if c != ' ')
+    {
+        s.push_str("shift-");
     }
     s + &base
 }

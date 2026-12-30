@@ -4,7 +4,7 @@
 
 运行 `qqtui` 选择账号。首次登录时，在打开的 QQ 页面完成登录，然后回到终端按 Ctrl+C 进入聊天。
 
-在左侧用 `j/k` 选择会话，Enter 打开；也可直接用鼠标点击。按 `i` 开始输入，Enter 发送，Alt+Enter 换行，Esc 返回普通模式。
+在左侧用 `j/k` 选择会话，Enter 打开；也可直接用鼠标点击。按 `i` 开始输入，Enter 发送，Alt+Enter／Shift+Enter／Ctrl+J 换行，Esc 返回普通模式。
 
 普通模式下的常用操作：
 
@@ -41,6 +41,8 @@
 文件上传、下载时，状态栏显示进度，期间可继续聊天或切换会话。群文件列表按列显示名称、大小和上传者；底部显示选中文件的名称和详情。用 `j/k` 选择，`h` 返回上级，`l` 或 Enter 进入目录或下载文件，`o` 下载后在外部应用打开，`gg/G` 跳到首尾；选择“下一页”继续浏览。
 
 普通模式自动切换为英文输入，进入输入框或搜索框时恢复之前的输入法。支持 Fcitx5、IBus 和 Windows IME；SSH 会话不切换远端桌面的输入法。可用 `auto_switch_ime = false` 关闭；使用其他英文键盘布局时，可通过 `ime_ascii` 指定输入法框架中的布局 ID。
+
+SSH 远程连接时：可使用 `Shift+Enter` 或 `Ctrl+J` 换行（macOS Ghostty 如需使用 `Option+Enter`，可在配置中设置 `macos-option-as-alt = true`）；复制通过 OSC 52 写回本地剪贴板；支持 OSC 5522（如 Ghostty、Kitty）的终端可通过 `Ctrl+V` 或系统粘贴快捷键直接粘贴图片与文本（需终端允许 `clipboard-read`；Finder 复制的非图片文件引用不会由剪贴板协议传输文件本体）。
 
 ## 账号与后台
 
