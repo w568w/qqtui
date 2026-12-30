@@ -486,6 +486,8 @@ pub(crate) fn apply_work(app: &mut App, controller: &mut Controller, store: &Sto
                                 ("💓", "爱心"),
                                 ("㊗️", "祝贺"),
                             ] {
+                                // Use the first Unicode code point as the reaction ID.
+                                // Each entry is a single code point optionally followed by U+FE0F.
                                 let emoji_id = symbol.chars().next().unwrap() as u32;
                                 items.push(Sticker {
                                     id: format!("unicode:{emoji_id}"),
