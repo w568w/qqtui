@@ -54,6 +54,7 @@ class Fixture(socketserver.ThreadingUnixStreamServer):
         self.calls = []
         self.contact_queries = 0
         self.reaction_clicked = False
+        self.unicode_clicked = False
         self.sticker_path = ""
         self.face_path = ""
         self.forward_image_path = ""
@@ -134,13 +135,20 @@ class Fixture(socketserver.ThreadingUnixStreamServer):
         if params["peer"] == GROUP_PEER:
             reaction=dict(emoji_id="14",emoji_type="1",count=str(2 if self.reaction_clicked else 1),clicked=self.reaction_clicked,label="微笑")
             original=dict(message(5001),peer=GROUP_PEER,text="group-fixture-original",is_self=True,reactions=[reaction])
+            if self.unicode_clicked:
+                original["reactions"].append(dict(emoji_id="12951", emoji_type="2", count="1", clicked=True, label="㊗"))
             notice=dict(message(5002),peer=GROUP_PEER,text="[表情回应]",reaction_notice='<gtip><qq jp="123" nm="Alice"/><url msgseq="5001"/><face id="14"/></gtip>')
             if method == "conversations.unread":return dict(id="4900")
             if method == "messages.read":
                 self.unread_count=0
                 return {}
             if method == "reactions.set":
-                assert params["epoch"]=="fixture-host" and params["id"]=="5001" and params["emoji_type"]=="1"
+                assert params["epoch"] == "fixture-host" and params["id"] == "5001"
+                if params["emoji_type"] == "2":
+                    assert params["emoji_id"] == "12951" and params["set"] is True
+                    self.unicode_clicked = True
+                    return {}
+                assert params["emoji_type"] == "1" and params["emoji_id"] == "14"
                 self.reaction_clicked=params["set"]
                 return {}
             if method == "reactions.members":return dict(members=[dict(uid="member",name="Alice")],cookie=None)
@@ -805,6 +813,14 @@ def main():
             wait_for(lambda:"选择回应" in screen() and "微笑" in screen())
             keys("enter")
             wait_for(lambda:server.reaction_clicked and "我已回应" in screen())
+            keys("a")
+            wait_for(lambda: "选择回应" in screen())
+            subprocess.run([*remote, "send-text", "--stdin", "--bracketed-paste=enable"],
+                           input="祝贺", text=True, check=True)
+            wait_for(lambda: "1/1 · ㊗️ 祝贺" in screen())
+            assert re.findall(r"│ *(㊗️|祝贺) *│", screen()) == ["㊗️", "祝贺"]
+            keys("enter")
+            wait_for(lambda: server.unicode_clicked and screen().count("我已回应") == 2)
             choose_chat("Other fixture")
             wait_for(lambda:"other-chat-content" in screen())
             keys("ctrl+e")

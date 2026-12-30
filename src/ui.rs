@@ -1534,6 +1534,16 @@ fn draw_modal(
             frame.render_widget(block, cell);
             let [image_area, label] =
                 Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
+            if sticker.kind == "unicode"
+                && let Some((symbol, name)) = sticker.name.split_once(' ')
+            {
+                frame.render_widget(
+                    Line::from(symbol).centered(),
+                    image_area.centered_vertically(Constraint::Length(1)),
+                );
+                frame.render_widget(Line::from(name), label);
+                continue;
+            }
             frame.render_widget(Paragraph::new(safe_text(&sticker.name)), label);
             if !sticker.path.is_empty() && std::path::Path::new(&sticker.path).is_file() {
                 image_preview(
